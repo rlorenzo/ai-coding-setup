@@ -219,8 +219,10 @@ antigravity_allow() {
     AGED_VERSION=0.0.86 run_configure_antigravity y
     assert_success
     assert_output --partial '@playwright/mcp@0.0.86'
-    assert_equal "$(jq -c '.mcpServers.playwright.args' "$HOME/$ANTIGRAVITY_DIR/mcp_config.json")" \
-        '["@playwright/mcp@0.0.86"]'
+    # Windows wraps the command in `cmd /c`, so check membership, not the array.
+    run jq -e '.mcpServers.playwright.args | index("@playwright/mcp@0.0.86")' \
+        "$HOME/$ANTIGRAVITY_DIR/mcp_config.json"
+    assert_success
 }
 
 @test "configure_mcp: the current release is not offered again" {
