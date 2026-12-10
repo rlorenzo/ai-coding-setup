@@ -75,7 +75,7 @@ MCP_SERVERS=(
 
 # Pinned for the same reason: its installer writes hooks into ~/.claude and
 # ~/.codex. Bump deliberately.
-IMPECCABLE_PKG="impeccable@4.1.0"
+IMPECCABLE_PKG="impeccable@4.9.2"
 
 # ---- helpers --------------------------------------------------------------
 

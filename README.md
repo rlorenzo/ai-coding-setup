@@ -511,7 +511,7 @@ For Claude Code, `setup` installs (or updates) the Impeccable plugin from the `p
 For Codex CLI and Copilot CLI, it runs one npx command covering both:
 
 ```bash
-npx impeccable@4.1.0 install --providers=codex,github --scope=global
+npx impeccable@4.9.2 install --providers=codex,github --scope=global
 ```
 
 Claude is left out of the npx command on purpose. Having both installed puts every Impeccable skill and agent in Claude Code twice, and on each run the npx installer appended another copy of its hooks to the project settings of the directory it ran from, with Windows backslash paths its launcher cannot resolve (exit 127 on Stop). If an earlier `setup` ran the npx install for Claude, remove that copy: `~/.claude/skills/impeccable`, `~/.claude/agents/impeccable-*.md`, and the Impeccable hooks in `.claude/settings.local.json` of the repo you ran `setup` from.
