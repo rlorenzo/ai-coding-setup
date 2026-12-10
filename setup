@@ -1400,9 +1400,9 @@ install_scripts() {
 # The same gate as a function hook, where the session can run one. It decides
 # every shell call in process and spawns the script only for a command that
 # could be a commit, so the per-call cost the classic hook pays on `ls` and
-# `cat` disappears; and it can answer `ask`, which a PreToolUse hook cannot,
-# so a blocked commit becomes a question rather than a refusal. The rules stay
-# in bin/review-gate either way, so the two cannot disagree.
+# `cat` disappears. It is installed with blocked=deny, so a blocked commit goes
+# back to the agent with the rubric, exactly as the classic hook does. The
+# rules stay in bin/review-gate either way, so the two cannot disagree.
 CLAUDE_REVIEW_GATE_MOD="review-gate"
 
 # A jq def naming the classic hook: a command whose executable, quoted or not,
@@ -1448,8 +1448,7 @@ install_review_gate_mod() {
 
     echo ""
     echo "  Function hooks are on, so the gate can run inside Claude Code"
-    echo "  instead of as a hook spawned for every shell command. It asks you"
-    echo "  about a blocked commit rather than refusing it outright."
+    echo "  instead of as a hook spawned for every shell command."
     if ! prompt_yes_no "  Install the $CLAUDE_REVIEW_GATE_MOD mod?"; then
         print_info "Skipped the mod; wiring the PreToolUse hook instead"
         return 1
@@ -1457,7 +1456,7 @@ install_review_gate_mod() {
 
     if ! claude plugin install \
         "${CLAUDE_REVIEW_GATE_MOD}@${CLAUDE_MARKETPLACE_NAME}" \
-        --scope user --yes --config "blocked=ask" --config "gate=$1"; then
+        --scope user --yes --config "blocked=deny" --config "gate=$1"; then
         print_error "Could not install $CLAUDE_REVIEW_GATE_MOD"
         return 1
     fi
@@ -1468,11 +1467,11 @@ install_review_gate_mod() {
 }
 
 # bin/review-gate is a PreToolUse hook that denies an agent's `git commit` when
-# the staged change has no clean review on record. Still prompted, but the
-# prompt now defaults to installing: the hook ships in warn mode, so accepting
-# it logs unreviewed commits without ever blocking one, and a default that
-# leaves it uninstalled means the gate only protects the people who went
-# looking for it.
+# the staged change has no clean review on record. Still prompted, and the
+# prompt defaults to installing: a default that leaves it uninstalled means the
+# gate only protects the people who went looking for it. It ships in block
+# mode, but a block goes to the agent with a rubric, so a trivial change is
+# committed without review and only a non-trivial one stops to ask you.
 #
 # Wired only for Claude Code: the other harnesses each take a different config
 # shape, so their wiring is documented in the README rather than guessed at.
@@ -1530,8 +1529,9 @@ configure_review_gate_hook() {
     echo "  otherwise hands the agent the diff so it can classify the change or"
     echo "  ask you."
     echo ""
-    echo -e "  Default mode is ${BOLD}warn${NC} (logs, never blocks). Switch to"
-    echo "  REVIEW_GATE=block in ~/.ai-coding-setup.conf once you trust it."
+    echo -e "  Default mode is ${BOLD}block${NC}: trivial changes commit without review,"
+    echo "  non-trivial ones need code-review-loop or your OK. Set REVIEW_GATE=warn"
+    echo "  in ~/.ai-coding-setup.conf to only log instead."
     echo ""
 
     if ! prompt_yes_no "  Install the review gate hook for Claude Code?"; then
@@ -1952,7 +1952,7 @@ REVIEWER_AGENT=$_default_reviewer
 # Code review gate (bin/review-gate): off, warn, or block.
 # warn logs an unreviewed commit and lets it through; block denies it and hands
 # the agent the diff so it can classify the change or ask you.
-REVIEW_GATE=warn
+REVIEW_GATE=block
 CONF
         print_success "Created $config_file"
     else
@@ -1981,7 +1981,7 @@ if [[ ${#review_loop_scripts[@]} -gt 0 ]]; then
     echo ""
     echo -e "  Review loops: run ${BOLD}code-review-loop${NC} or ${BOLD}plan-review-loop${NC} from any project"
     if [[ " ${review_loop_scripts[*]} " == *" bin/review-gate "* ]]; then
-        echo -e "  Review gate:  set ${BOLD}REVIEW_GATE=block${NC} in ~/.ai-coding-setup.conf to enforce it"
+        echo -e "  Review gate:  set ${BOLD}REVIEW_GATE=warn${NC} in ~/.ai-coding-setup.conf to only log unreviewed commits"
     fi
 fi
 

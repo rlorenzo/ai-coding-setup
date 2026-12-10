@@ -2,7 +2,7 @@
   "name": "review-gate",
   "displayName": "Review Gate",
   "version": "0.1.0",
-  "description": "The review gate as a tool.check function hook. Every shell call is decided in process, so the non-commit calls -- almost all of them -- cost no subprocess at all, and a blocked commit can be put to you as a question instead of refused outright. The decision itself is still bin/review-gate, run only for a command that mentions a commit, so both routes read the same receipts and cannot disagree.",
+  "description": "The review gate as a tool.check function hook. Every shell call is decided in process, so the non-commit calls -- almost all of them -- cost no subprocess at all, and with blocked=ask a blocked commit can be put to you as a question instead of refused. The decision itself is still bin/review-gate, run only for a command that mentions a commit, so both routes read the same receipts and cannot disagree.",
   "author": {
     "name": "Rex Lorenzo",
     "url": "https://github.com/rlorenzo"
@@ -15,9 +15,9 @@
     "blocked": {
       "type": "string",
       "title": "What a blocked commit does",
-      "description": "\"ask\" (default) puts the gate's reason to you as a permission prompt, which the shell-hook route cannot do: it can only refuse and hand the agent a reason. \"deny\" refuses the commit outright, matching REVIEW_GATE=block exactly.",
+      "description": "\"deny\" (default) refuses the commit and hands the agent the gate's rubric: it commits a trivial change on its own and asks you about a non-trivial one, matching REVIEW_GATE=block exactly. \"ask\" puts every unreviewed commit to you as a permission prompt instead.",
       "required": false,
-      "default": "ask",
+      "default": "deny",
       "options": ["ask", "deny"]
     },
     "gate": {

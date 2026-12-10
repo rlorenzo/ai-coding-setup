@@ -207,7 +207,7 @@ The [review gate](#review-gate) as a `tool.check` hook. Same gate, better seat.
 
 The mod answers that same question with a substring test inside the engine's own process, and spawns the script only for a command that could actually be a commit. On the calls that dominate, the cost goes to zero.
 
-The second gain is `ask`. A `PreToolUse` hook can only allow or deny, which is why the gate ships in `warn` and why its own docs describe handing the question back to you as something it cannot do; the closest it gets is denying and asking the *agent* to ask you. `tool.check` can answer `ask`, so a blocked commit becomes your permission prompt, carrying the gate's reason, diff and rubric.
+The second gain is `ask`, which is opt-in. A `PreToolUse` hook can only allow or deny; `tool.check` can also answer `ask`, so with `blocked=ask` every blocked commit becomes your permission prompt, carrying the gate's reason, diff and rubric. The default is `deny`, which hands the agent the rubric instead: it commits a trivial change with the nonce and asks you only about a non-trivial one.
 
 **What the mod does not do is decide anything.** The rules (which commands commit, what a receipt has to match, when a rewrite is in progress, the `git commit -a` cases that can never be vouched for) stay in `bin/review-gate`, which the mod runs with the claude payload it already speaks and reads the JSON it already prints. One implementation, one test suite, no second copy to drift, and both routes read the same receipts under `.git/ai-review/`, so they can never disagree about whether a change was reviewed.
 
@@ -215,7 +215,7 @@ That last point is why the mod does **not** keep receipts in the engine's own `$
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `blocked` | `ask` | What a blocked commit does. `ask` puts the gate's reason to you as a permission prompt. `deny` refuses outright, matching `REVIEW_GATE=block`. |
+| `blocked` | `deny` | What a blocked commit does. `deny` refuses it and hands the agent the reason and rubric, matching the `PreToolUse` hook. `ask` puts every blocked commit to you as a permission prompt instead. |
 | `gate` | unset | Where `bin/review-gate` is. Unset, the hook tries `AI_REVIEW_GATE_BIN`, then `~/.local/bin/review-gate`, then `review-gate` on `PATH`. |
 
 The script's own modes still decide everything else: `REVIEW_GATE=off` and the `AI_REVIEW_GATE=off` bypass work exactly as they do without the mod, and in `warn` mode the gate's reasoning goes to the transcript instead of a stderr nobody reads.
@@ -226,7 +226,7 @@ Install the two together and the script runs twice for one commit, issuing a sec
 
 ```bash
 claude plugin install review-gate@ai-coding-setup --scope user \
-    --config blocked=ask --config gate="$HOME/.local/bin/review-gate"
+    --config blocked=deny --config gate="$HOME/.local/bin/review-gate"
 ```
 
 ## Review Loops
@@ -325,11 +325,11 @@ The gate never runs `code-review-loop` itself. That takes minutes and is designe
 
 | Mode | Behavior |
 | --- | --- |
-| `warn` | Default. Prints the reason and the trivial/non-trivial rubric, asks the agent to run `code-review-loop` on a non-trivial change or to say out loud that it skipped it, and lets the commit through either way. Nothing enforces it. |
-| `block` | Denies the commit and hands the agent the reason. |
+| `warn` | Prints the reason and the trivial/non-trivial rubric, asks the agent to run `code-review-loop` on a non-trivial change or to say out loud that it skipped it, and lets the commit through either way. Nothing enforces it. |
+| `block` | Default. Denies the commit and hands the agent the reason and rubric. The agent commits a trivial change with the single-use nonce, saying why it judged it trivial, and asks you whether to run `code-review-loop` on a non-trivial one. |
 | `off` | Disabled. |
 
-It ships in `warn` because the rubric is untested against your commits and a wrong `block` is far more annoying than a wrong `warn`. Once a few weeks of warn output shows it is not crying wolf, switch to `block`.
+It ships in `block` because `warn` turned out to enforce nothing: the commit always goes through, and under the mod the warning reaches only the transcript, not the agent, so whether a change got reviewed came down to the agent remembering to. `block` still lets trivial changes through without a review, since the agent classifies each one. If the rubric cries wolf on your commits, set `REVIEW_GATE=warn`.
 
 **Escape hatches**, in the order you are likely to want them:
 
@@ -339,7 +339,7 @@ It ships in `warn` because the rubric is untested against your commits and a wro
 
 **Headless runs degrade to warn.** In CI, or under `AI_REVIEW_HEADLESS=1`, there is nobody to ask, and a gate that hard-blocks there deadlocks the build. Detection is explicit and never a TTY check: every harness spawns hooks with pipes on all three descriptors, so keying off `[ -t 0 ]` would degrade every interactive run too, and quietly turn the gate off everywhere while still looking installed.
 
-**Installation.** `./setup` offers to wire it into Claude Code and defaults to yes, appending a `PreToolUse` hook to `~/.claude/settings.json` without disturbing hooks that are already there. Accepting it is safe: the gate ships in `warn` mode, so it logs an unreviewed commit and lets it through until you set `REVIEW_GATE=block`. Answer `n` at the prompt to skip it. The script speaks every harness's output shape via `--format`, but only Claude is wired automatically, because the other four take different config shapes and paths that are worth confirming against their current docs before writing into your config:
+**Installation.** `./setup` offers to wire it into Claude Code and defaults to yes, appending a `PreToolUse` hook to `~/.claude/settings.json` without disturbing hooks that are already there. The gate ships in `block` mode; set `REVIEW_GATE=warn` in `~/.ai-coding-setup.conf` to have it log unreviewed commits without stopping them. Answer `n` at the prompt to skip it. The script speaks every harness's output shape via `--format`, but only Claude is wired automatically, because the other four take different config shapes and paths that are worth confirming against their current docs before writing into your config:
 
 ```json
 {
@@ -385,7 +385,7 @@ Defaults are `--editor claude --reviewer codex`. Override per-run with `-e` / `-
 ```ini
 EDITOR_AGENT=claude
 REVIEWER_AGENT=codex
-REVIEW_GATE=warn
+REVIEW_GATE=block
 ```
 
 Supported agents: `claude`, `codex`, `copilot`, `antigravity`, `kimi`. Only the agents you actually have installed need to be referenced.
@@ -401,7 +401,7 @@ Environment variables:
 | `CODE_REVIEW_LOOP_LOG_DIR` | `~/.cache/code-review-loop/<timestamp>` | Where `code-review-loop` writes its run logs. Setting it also turns off log pruning, on the grounds that a directory you named is yours to manage. |
 | `REVIEW_LOOP_LOG_DAYS` | `1` | Delete run logs older than this many days. Only applies to the default location. |
 | `AI_CODING_SETUP_PROMPTS_DIR` | `~/.local/share/ai-coding-setup/prompts` | Where the loops read their prompts from. |
-| `REVIEW_GATE` | `warn` | `review-gate` mode: `off`, `warn`, or `block`. Overrides the config file. |
+| `REVIEW_GATE` | `block` | `review-gate` mode: `off`, `warn`, or `block`. Overrides the config file. |
 | `AI_REVIEW_GATE` | unset | `off` bypasses the gate for one invocation. Also carries the single-use nonce the gate issues. Read off the command string, as a `VAR=value` prefix or a PowerShell `$env:AI_REVIEW_GATE = "..."` statement, so it must sit on the same command as the commit. |
 | `AI_REVIEW_HEADLESS` | unset | `1` degrades the gate to warn-only. `code-review-loop` sets it for its own run. |
 | `REVIEW_GATE_LOCK_MAX_AGE` | `21600` | Seconds before the gate stops trusting a `code-review-loop` lock file and prunes it. |

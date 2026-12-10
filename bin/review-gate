@@ -45,7 +45,7 @@ Options:
 
 Configuration:
   REVIEW_GATE=off|warn|block   Environment, or ~/.ai-coding-setup.conf.
-                               Default: warn
+                               Default: block
   AI_REVIEW_GATE=off           Bypass this one invocation. Read off the
                                command string, so it must sit on the same
                                command as the commit. In PowerShell, write it
@@ -97,10 +97,10 @@ fi
 # The environment wins over the config file.
 [[ -n "$_ENV_REVIEW_GATE" ]] && REVIEW_GATE="$_ENV_REVIEW_GATE"
 
-MODE="${REVIEW_GATE:-warn}"
+MODE="${REVIEW_GATE:-block}"
 case "$MODE" in
     off|warn|block) ;;
-    *) MODE="warn" ;;
+    *) MODE="block" ;;
 esac
 [[ "$MODE" == "off" ]] && exit 0
 

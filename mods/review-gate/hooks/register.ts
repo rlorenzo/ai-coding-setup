@@ -12,11 +12,6 @@ import { INSTALLED, ON_PATH, commandOf, mayCommit, payloadOf, read } from './gat
 const SHELLS: readonly string[] = ['Bash', 'PowerShell']
 
 /**
- * What a blocked commit does when the option names nothing.
- */
-const DEFAULT_BLOCKED = 'ask'
-
-/**
  * How long the script may run before the call is abandoned and the commit
  * allowed. It is sub-second git plumbing by design; this is only a bound on a
  * pathological repository.
@@ -110,18 +105,18 @@ async function consult(
  * own process, and the script is spawned only for a command that could
  * actually be a commit.
  *
- * The second is `ask`. A `PreToolUse` hook may allow or deny, so the script
- * has to choose between refusing a commit outright and letting it through with
- * a warning -- which is why it ships in `warn`, and why handing the question
- * back to the person is something its own docs describe as out of reach. A
- * `tool.check` hook may answer `ask`, so the gate's reason goes to whoever the
- * commit belongs to.
+ * The second is `ask`. A `PreToolUse` hook may only allow or deny, while a
+ * `tool.check` hook may also answer `ask` and put the gate's reason to the
+ * person. It is opt-in: the default is `deny`, which hands the agent the
+ * rubric so it commits a trivial change with the nonce and asks only about a
+ * non-trivial one, where `ask` would prompt on every unreviewed commit.
  *
  * @param on the engine's registrar
  * @param options the plugin's options: `blocked` and `gate`
  */
 export function register(on: On, options: PluginOptions): void {
-  const blocked = options.blocked === 'deny' ? 'deny' : DEFAULT_BLOCKED
+  // `ask` is opt-in; anything else, unset included, denies.
+  const blocked = options.blocked === 'ask' ? 'ask' : 'deny'
   const configured =
     typeof options.gate === 'string' && options.gate !== ''
       ? options.gate
