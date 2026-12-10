@@ -44,7 +44,7 @@ seed_antigravity_settings() {
 # Seed Antigravity's mcp_config.json with the playwright server configured.
 seed_antigravity_mcp() {
     mkdir -p "$HOME/$ANTIGRAVITY_DIR"
-    echo '{"mcpServers":{"playwright":{"command":"npx","args":["@playwright/mcp@latest"]}}}' \
+    echo '{"mcpServers":{"playwright":{"command":"npx","args":["@playwright/mcp@0.0.82"]}}}' \
         > "$HOME/$ANTIGRAVITY_DIR/mcp_config.json"
 }
 
@@ -61,8 +61,18 @@ stub_tools() {
 run_configure_antigravity() {
     setup_defs
     local answer="${1:-y}"
-    run bash -c "source '$DEFS'; configure_mcp antigravity Antigravity antigravity" <<< "$answer
+    run bash -c "source '$DEFS'; npm_aged_version() { echo \"\${AGED_VERSION:-0.0.82}\"; }
+        configure_mcp antigravity Antigravity antigravity" <<< "$answer
+$answer
 $answer"
+}
+
+# Put an `npm` stub on PATH whose `npm view` prints $1 as the registry answer.
+stub_npm() {
+    mkdir -p "$TEST_TMPDIR/bin"
+    printf '#!/bin/sh\ncat <<%s\n%s\n%s\n' "'JSON'" "$1" "JSON" > "$TEST_TMPDIR/bin/npm"
+    chmod +x "$TEST_TMPDIR/bin/npm"
+    export PATH="$TEST_TMPDIR/bin:$PATH"
 }
 
 # The permissions.allow array Antigravity ended up with.
@@ -177,5 +187,75 @@ antigravity_allow() {
     run_configure_antigravity y
     assert_success
     run jq empty "$HOME/$ANTIGRAVITY_DIR/settings.json"
+    assert_success
+}
+
+# ---- age gate ---------------------------------------------------------------
+
+@test "npm_aged_version: picks the newest stable release past the gate" {
+    stub_npm '{"versions":["1.2.0","1.10.0","2.0.0-beta.1","3.0.0"],
+      "time":{"created":"2000-01-01T00:00:00.000Z",
+              "1.2.0":"2000-01-01T00:00:00.000Z",
+              "1.10.0":"2000-02-01T00:00:00.000Z",
+              "1.9.0":"2000-03-01T00:00:00.000Z",
+              "2.0.0-beta.1":"2000-04-01T00:00:00.000Z",
+              "3.0.0":"2999-01-01T00:00:00.000Z"}}'
+    with_defs 'npm_aged_version some-pkg'
+    assert_success
+    # 3.0.0 is too new, the beta is a prerelease, and 1.9.0 was unpublished.
+    assert_output '1.10.0'
+}
+
+@test "npm_aged_version: fails when no release is old enough" {
+    stub_npm '{"versions":"1.0.0","time":{"1.0.0":"2999-01-01T00:00:00.000Z"}}'
+    with_defs 'npm_aged_version some-pkg'
+    assert_failure
+    assert_output ''
+}
+
+@test "configure_mcp: an older configured release is offered the aged one" {
+    stub_tools
+    seed_antigravity_mcp
+    AGED_VERSION=0.0.86 run_configure_antigravity y
+    assert_success
+    assert_output --partial '@playwright/mcp@0.0.86'
+    assert_equal "$(jq -c '.mcpServers.playwright.args' "$HOME/$ANTIGRAVITY_DIR/mcp_config.json")" \
+        '["@playwright/mcp@0.0.86"]'
+}
+
+@test "configure_mcp: the current release is not offered again" {
+    stub_tools
+    seed_antigravity_mcp
+    run_configure_antigravity y
+    assert_success
+    assert_output --partial 'MCP servers already configured'
+}
+
+@test "configure_mcp: with no release past the gate, nothing is configured" {
+    stub_tools
+    seed_antigravity_mcp
+    setup_defs
+    run bash -c "source '$DEFS'; npm_aged_version() { return 1; }
+        configure_mcp antigravity Antigravity antigravity" <<< "y"
+    assert_success
+    assert_output --partial 'Skipping Antigravity MCP servers'
+    assert_equal "$(jq -c '.mcpServers.playwright.args' "$HOME/$ANTIGRAVITY_DIR/mcp_config.json")" \
+        '["@playwright/mcp@0.0.82"]'
+}
+
+@test "is_mcp_current: codex only matches args inside the server's own table" {
+    mkdir -p "$HOME/.codex"
+    cat > "$HOME/.codex/config.toml" <<'TOML'
+[mcp_servers.playwright]
+command = "npx"
+# args = ["@playwright/mcp@0.0.86"]
+args = ["@playwright/mcp@0.0.82"]
+
+[mcp_servers.other]
+args = ["@playwright/mcp@0.0.86"]
+TOML
+    with_defs 'is_mcp_current codex playwright @playwright/mcp@0.0.86'
+    assert_failure
+    with_defs 'is_mcp_current codex playwright @playwright/mcp@0.0.82'
     assert_success
 }

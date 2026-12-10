@@ -448,7 +448,9 @@ The setup script can configure [Model Context Protocol (MCP)](https://modelconte
 
 | Server | Package | Description |
 | --- | --- | --- |
-| [Playwright](https://github.com/microsoft/playwright-mcp) | `@playwright/mcp@0.0.82` | Browser automation and web testing |
+| [Playwright](https://github.com/microsoft/playwright-mcp) | `@playwright/mcp` | Browser automation and web testing |
+
+`setup` installs the newest release that has been on npm for at least 7 days, never `@latest`. A server runs at every agent start with its tools pre-approved, and a malicious or broken release is usually reported and pulled within days. Re-running `setup` offers to move a server configured at an older release up to the current one. Set `NPM_MIN_AGE_DAYS` to change the gate (`NPM_MIN_AGE_DAYS=14 ./setup`); `0` turns it off.
 
 MCP servers are added via each tool's `mcp add` CLI command at user scope. Tools without one (Copilot, Antigravity, Kimi Code) get their JSON config file edited directly; for Kimi that is `~/.kimi-code/mcp.json`, whose only built-in editor is the interactive `/mcp-config` TUI command.
 
@@ -511,12 +513,12 @@ For Claude Code, `setup` installs (or updates) the Impeccable plugin from the `p
 For Codex CLI and Copilot CLI, it runs one npx command covering both:
 
 ```bash
-npx impeccable@4.9.2 install --providers=codex,github --scope=global
+npx impeccable@<version> install --providers=codex,github --scope=global
 ```
 
 Claude is left out of the npx command on purpose. Having both installed puts every Impeccable skill and agent in Claude Code twice, and on each run the npx installer appended another copy of its hooks to the project settings of the directory it ran from, with Windows backslash paths its launcher cannot resolve (exit 127 on Stop). If an earlier `setup` ran the npx install for Claude, remove that copy: `~/.claude/skills/impeccable`, `~/.claude/agents/impeccable-*.md`, and the Impeccable hooks in `.claude/settings.local.json` of the repo you ran `setup` from.
 
-The npx version is pinned in `setup` (`IMPECCABLE_PKG`) because the installer writes hooks into `~/.codex`; bump it deliberately. Re-running `setup` and accepting this step refreshes both installs and adds any newly-selected agents.
+`<version>` is the newest Impeccable release at least `NPM_MIN_AGE_DAYS` days old (default 7), the same age gate as the [MCP servers](#mcp-server-configuration), because the installer writes hooks into `~/.codex`. The Claude Code plugin comes from the marketplace and is not age-gated. Re-running `setup` and accepting this step refreshes both installs and adds any newly-selected agents.
 
 Antigravity CLI and Kimi Code CLI have no Impeccable provider, so they are skipped. This step needs `npx` (Node.js). To manage Impeccable yourself:
 
