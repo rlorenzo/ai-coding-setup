@@ -9,12 +9,65 @@ permissions:
   contents: read
 
 jobs:
+  # Decides which test jobs a pull request needs from the files it changes. A
+  # push to main runs everything, so a dependency these rules miss is still
+  # caught right after merge. The docs list matches the BATS hook's exclude in
+  # .pre-commit-config.yaml.
+  changes:
+    name: Pick test jobs
+    runs-on: ubuntu-latest
+    outputs:
+      mods: ${{ steps.pick.outputs.mods }}
+      windows: ${{ steps.pick.outputs.windows }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: pick
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ -n "$BASE" ]]; then
+            changed=$(git diff --name-only "$BASE" HEAD)
+          else
+            changed=ALL
+          fi
+          printf 'Changed files:\n%s\n' "$changed"
+          has() { [[ "$changed" == ALL ]] || grep -qE "$1" <<< "$changed"; }
+          # Anything here can change what every test does.
+          shared='^(test/test_helper\.bash|test/bats/|\.gitmodules|\.github/workflows/)'
+          docs='^(README\.md|LICENSE|\.gitignore|\.markdownlint-cli2\.yaml)$'
+
+          shards=()
+          # review-gate.bats is the slowest file under Git Bash, so it takes two
+          # jobs, each running every other test (BATS_SHARD in test_helper).
+          if has "$shared|^(bin/review-gate|lib/|mods/review-gate/|test/review-gate\.bats)"; then
+            shards+=('{"name":"review-gate 1/2","match":"review-gate","bats_shard":"0/2"}')
+            shards+=('{"name":"review-gate 2/2","match":"review-gate","bats_shard":"1/2"}')
+          fi
+          if has "$shared|^(bin/|lib/|prompts/|test/(code|lib)-review-loop\.bats|test/fixtures/)"; then
+            shards+=('{"name":"review-loops","match":"code-review-loop|lib-review-loop","bats_shard":""}')
+          fi
+          # The other files are quick and cover setup, tools/generate and the
+          # generated skills, so they run for any change that is not docs-only.
+          if [[ "$changed" == ALL ]] || grep -vqE "$docs" <<< "$changed"; then
+            shards+=('{"name":"rest","match":"","bats_shard":""}')
+          fi
+          windows=$(IFS=,; echo "[${shards[*]}]")
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
+
+          if has "$shared|^mods/"; then mods=true; else mods=false; fi
+          echo "mods=$mods" >> "$GITHUB_OUTPUT"
+          echo "windows=$windows mods=$mods"
+
   lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
+          fetch-depth: 0
           persist-credentials: false
       # Pinned rather than "3.x": pre-commit builds the SkillSpector hook's own
       # venv, and that package requires >=3.12,<3.16. A floating latest would
@@ -22,7 +75,15 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
+      # A pull request checks only the files it changes; the hooks' own
+      # files/exclude rules then decide what runs, so a docs-only change skips
+      # the BATS suite. A push to main checks every file.
       - uses: pre-commit/action@2c7b3805fd2a0fd8c1884dcaebf91fc102a13ecd # v3.0.1
+        with:
+          extra_args: >-
+            ${{ github.event_name == 'pull_request'
+                && format('--from-ref {0} --to-ref HEAD', github.event.pull_request.base.sha)
+                || '--all-files' }}
 
   # The mods are function-hook plugins: TypeScript loaded into the Claude Code
   # engine, so neither shellcheck nor BATS can say anything about them. Their
@@ -32,6 +93,8 @@ jobs:
   # skips where claude is absent; this job is what actually gates a PR.
   mods:
     name: Function-hook mod tests
+    needs: changes
+    if: needs.changes.outputs.mods == 'true'
     runs-on: ubuntu-latest
     env:
       CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: "1"
@@ -59,22 +122,24 @@ jobs:
   #
   # Process creation under Git Bash is slow enough that the suite takes about
   # nine minutes in one job against one on Linux, so it is split by file. The
-  # three slowest files are named in SLOW and get shards of their own; the
+  # three slowest files are named in SLOW and get shards of their own
+  # (review-gate two, split by BATS_SHARD); the
   # "rest" shard runs every file SLOW does not name, so a new test file lands
-  # there without anyone listing it.
+  # there without anyone listing it. The changes job picks which shards a pull
+  # request needs.
   test-windows:
     name: BATS on Windows (${{ matrix.shard.name }})
+    needs: changes
+    if: needs.changes.outputs.windows != '[]'
     runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
-        shard:
-          - { name: review-gate, match: "review-gate" }
-          - { name: review-loops, match: "code-review-loop|lib-review-loop" }
-          - { name: rest, match: "" }
+        shard: ${{ fromJSON(needs.changes.outputs.windows) }}
     env:
       SLOW: "review-gate|code-review-loop|lib-review-loop"
       MATCH: ${{ matrix.shard.match }}
+      BATS_SHARD: ${{ matrix.shard.bats_shard }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

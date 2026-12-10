@@ -20,6 +20,16 @@ load "$PROJECT_ROOT/test/bats/bats-assert/load"
 # ---- per-test setup/teardown ---------------------------------------------
 
 setup() {
+    # Never inherit one: teardown deletes whatever this names.
+    unset TEST_TMPDIR
+
+    # CI splits a slow file across jobs: BATS_SHARD=i/n runs only the tests
+    # whose number, counted from 0, is i modulo n, and skips the rest.
+    if [[ -n "${BATS_SHARD:-}" ]] \
+        && (( (BATS_TEST_NUMBER - 1) % ${BATS_SHARD#*/} != ${BATS_SHARD%/*} )); then
+        skip "in another shard"
+    fi
+
     TEST_TMPDIR="$(mktemp -d)"
     export TEST_TMPDIR
 
@@ -30,7 +40,8 @@ setup() {
 }
 
 teardown() {
-    rm -rf "$TEST_TMPDIR"
+    # Unset when setup skipped the test for another shard.
+    [[ -z "${TEST_TMPDIR:-}" ]] || rm -rf "$TEST_TMPDIR"
 }
 
 # ---- helpers -------------------------------------------------------------
