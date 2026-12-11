@@ -15,6 +15,7 @@ Each run is a fresh review of the currently staged files, not the whole reposito
 - Cite line numbers from the `+` side of each hunk so they match the post-merge file.
 - Gotcha: an empty diff does not mean an empty review. If `git status --porcelain` shows staged files, trust it and re-run the diff without `--unified=0`. With no shell access, trust the file you were pointed to instead.
 - For dead code, DRY, or YAGNI findings, read the fewest other project files needed to support the claim.
+- Do not review lockfiles (`package-lock.json`, `yarn.lock`, `poetry.lock`, `Cargo.lock`, `go.sum`, and similar), generated output (minified bundles, build artifacts, codegen marked as generated), or vendored third-party code line by line. Check only that they belong in the change: a lockfile that changed without its manifest, an edited generated file whose source did not change, or a committed build artifact or secret is a finding.
 
 ## Review Policy
 
@@ -33,6 +34,16 @@ Review until no High or Medium issues and no Low blockers remain, then record th
 - **Security:** map each finding to OWASP Top Ten (A01 Broken Access Control, A02 Cryptographic Failures, A03 Injection, etc.), plus OWASP API Top 10 for HTTP APIs. Provide actionable mitigations.
 - **Clean code:** small focused functions, clear names, obvious control flow. Suggest local refactors near changed lines, with minimal viable patches as examples when safe.
 - **Dead code, DRY, YAGNI:** unused variables, functions, imports, or classes; repeated logic worth abstracting; abstractions or parameters that add complexity without current value.
+
+## Verify Before Reporting
+
+Before writing the report, re-check each High and Medium candidate against the code and drop it if any of these hold:
+
+- You cannot name a concrete input, state, or call sequence that produces the wrong result, crash, or exposure.
+- The code you would cite already handles the case (a guard, validation, or caller you have not read yet: read it before keeping the finding).
+- The problem sits in unchanged code the diff does not touch or make worse.
+
+Demote a finding you still believe but cannot demonstrate to Low rather than keeping it at High or Medium. Fewer, provable findings beat a long speculative list.
 
 ## Output Format
 

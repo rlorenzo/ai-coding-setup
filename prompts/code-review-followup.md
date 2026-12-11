@@ -12,5 +12,7 @@ Rules:
 
 - Do not repeat findings that were addressed, or that the developer declined with a reasonable justification.
 - Remove completed items; report only new or still-unresolved findings.
+- Before writing, re-check every High and Medium finding, new or carried over. Drop it if you cannot name a concrete input, state, or call sequence that breaks, if existing code already handles the case (read the guard or caller first), or if it sits in unchanged code the diff does not make worse. Demote one you still believe but cannot demonstrate to Low.
+- Do not review lockfiles, generated output, or vendored code line by line; only check that they belong in the change (a lockfile without its manifest change, an edited generated file, a committed artifact or secret).
 - Overwrite `agent-code-review.md` using the same structured report format as the initial review (Summary with finding counts, Findings section, etc.), with the iteration number provided in your instructions.
 - Apply the same severity definitions as the initial review. If no High or Medium issues remain and no Low severity blockers (a Low blocks only when it violates an explicit project rule), close the Summary with **Verdict: good to go** -- on its own line, or as the last sentence of the final paragraph, never hedged with trailing prose.
