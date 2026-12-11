@@ -206,6 +206,13 @@ antigravity_allow() {
     assert_output '1.10.0'
 }
 
+@test "npm_aged_version: unwraps npm 12's array output" {
+    stub_npm '[{"versions":["1.0.0"],"time":{"1.0.0":"2000-01-01T00:00:00.000Z"}}]'
+    with_defs 'npm_aged_version some-pkg'
+    assert_success
+    assert_output '1.0.0'
+}
+
 @test "npm_aged_version: fails when no release is old enough" {
     stub_npm '{"versions":"1.0.0","time":{"1.0.0":"2999-01-01T00:00:00.000Z"}}'
     with_defs 'npm_aged_version some-pkg'
