@@ -72,10 +72,12 @@ repos:
         files: ^\.codex/skills/
         stages: [pre-commit]
 
+      # Every change except one that touches only these docs files, which no
+      # test reads. CI uses the same list to skip its Windows shards.
       - id: bats-unit-tests
         name: BATS unit tests
         entry: test/run
         language: script
-        always_run: true
+        exclude: ^(README\.md|LICENSE|\.gitignore|\.markdownlint-cli2\.yaml)$
         pass_filenames: false
         stages: [pre-commit]

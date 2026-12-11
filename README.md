@@ -615,7 +615,7 @@ Each installed agent is tested as both editor (can it modify a file?) and review
 
 ### Pre-commit hooks (optional)
 
-This repo uses [pre-commit](https://pre-commit.com/) to run linters locally before each commit. Install it once and you'll get automatic checks for shell scripts (shellcheck), markdown (markdownlint), TOML syntax, the BATS suite, and a SkillSpector security scan of the skills this repo publishes.
+This repo uses [pre-commit](https://pre-commit.com/) to run linters locally before each commit. Install it once and you'll get automatic checks for shell scripts (shellcheck), markdown (markdownlint), TOML syntax, the BATS suite, and a SkillSpector security scan of the skills this repo publishes. The BATS suite (about two minutes) is skipped when a commit touches only `README.md`, `LICENSE`, `.gitignore` or `.markdownlint-cli2.yaml`, since no test reads them.
 
 Because of that last one the hook environment needs Python 3.12 through 3.15. If yours is outside that range, pre-commit fails while building the hook's venv; `SKIP=skillspector-skills git commit ...` gets you past it, and CI runs the scan either way.
 
@@ -632,11 +632,15 @@ pre-commit run --all-files
 
 If you skip the local setup, the same checks run in CI on your pull request.
 
+### CI
+
+The `Lint` workflow runs every pre-commit hook, the function-hook mod tests, and the BATS suite under Git Bash on Windows. On a pull request a first job looks at the changed files and runs only what they can affect: pre-commit checks only the changed files, the mod tests run only when `mods/` changes, and each Windows shard runs only when its own scripts or tests change, so a docs-only pull request runs no BATS at all. `review-gate.bats`, the slowest file under Git Bash, is split across two shards, each running every other test (`BATS_SHARD=0/2` and `1/2`). A push to `main` runs everything, so a dependency the path rules miss is still caught right after merge.
+
 ### Skill security scanning
 
 The skills in this repo are meant to be installed into other people's agents, where they run with whatever trust that agent has. [SkillSpector](https://github.com/NVIDIA/skillspector), NVIDIA's security scanner for agent skills, checks them for prompt injection, hidden instructions, data exfiltration, tool misuse, and supply-chain risk before they leave here.
 
-A pre-commit hook runs it, and the `Lint` workflow runs every pre-commit hook over every file, so the scan gates pull requests too. There is no separate security workflow.
+A pre-commit hook runs it, and the `Lint` workflow runs every pre-commit hook over a pull request's changed files, so the scan gates pull requests too. There is no separate security workflow.
 
 - It runs with `--no-llm`, the static analyzers only. The semantic ones want an API key that neither a laptop nor CI has, and SkillSpector skips them with a warning rather than failing.
 - The gate is the exit code: `0` for `SAFE` or `CAUTION`, `1` for `DO_NOT_INSTALL` (a risk score above 50), `2` for an error. Only a genuinely bad score blocks a commit. The `CAUTION` findings print and let you through, which is the intent: `git-history-cleanup` scores 25 for the `git reset --hard` and `--force-with-lease` in its own instructions, and a skill about rewriting history is going to mention rewriting history.
