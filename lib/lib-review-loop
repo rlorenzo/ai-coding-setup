@@ -208,15 +208,24 @@ run_codex() {
 
 $prompt"
     local -a mcp_off=(--disable apps)
-    local name
+    local name transport
     # codex's -c parser takes quotes in a key literally (mcp_servers."x" names
     # a new server "x" with quotes, which then fails config validation), so
     # only bare TOML keys can be addressed.  Any other name is left running.
-    while IFS= read -r name; do
-        name=${name%$'\r'}   # jq on Windows ends lines with CRLF
+    #
+    # A server a plugin provides is not in config.toml, so `enabled=false` on
+    # its own creates a table with no transport and codex refuses to start
+    # ("invalid transport in `mcp_servers.<name>`").  A placeholder transport
+    # of the server's own type makes the table valid; the server stays off.
+    while IFS=$'\t' read -r name transport; do
+        name=${name%$'\r'}; transport=${transport%$'\r'}   # jq on Windows ends lines with CRLF
         [[ -z "$name" ]] && continue
         if [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]]; then
             mcp_off+=(--config "mcp_servers.$name.enabled=false")
+            case "$transport" in
+                stdio) mcp_off+=(--config "mcp_servers.$name.command=\"true\"") ;;
+                streamable_http|http|sse) mcp_off+=(--config "mcp_servers.$name.url=\"http://127.0.0.1:9\"") ;;
+            esac
         else
             echo -e "${YELLOW:-}WARNING: cannot disable codex MCP server '$name' for this run (not a bare TOML key).${NC:-}" >&2
         fi
@@ -224,13 +233,14 @@ $prompt"
     echo "$wrapped" | codex exec --sandbox workspace-write --skip-git-repo-check "${mcp_off[@]}" -
 }
 
-# Names of the MCP servers codex would start, one per line.  `--config
+# Names of the MCP servers codex would start, one per line, each followed by a
+# tab and its transport type (empty if codex does not report one).  `--config
 # mcp_servers={}` no longer works: -c overrides merge into the user's table
 # rather than replace it, so each server has to be switched off by name.
 # Prints nothing if codex or jq is unavailable.
 _codex_mcp_server_names() {
     command -v jq >/dev/null 2>&1 || return 0
-    codex mcp list --json 2>/dev/null | jq -r '.[] | select(.enabled != false) | .name' 2>/dev/null || true
+    codex mcp list --json 2>/dev/null | jq -r '.[] | select(.enabled != false) | [.name, (.transport.type // "")] | @tsv' 2>/dev/null || true
 }
 
 # Run Antigravity CLI with a prompt in non-interactive headless mode.
