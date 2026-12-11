@@ -90,14 +90,14 @@ describe('register', () => {
     expect(consulted).toEqual([])
   })
 
-  test('a blocked commit is put to the user as a question', async ($, on) => {
+  test('a blocked commit is refused, handing the agent the reason', async ($, on) => {
     world(on, denied('no clean review on record'))
 
     const { decision, reason } = await $.tool.check(
       check('git commit -m "wip"'),
     )
 
-    expect(decision).toBe('ask')
+    expect(decision).toBe('deny')
     expect(reason).toBe('no clean review on record')
   })
 
@@ -153,7 +153,7 @@ describe('register', () => {
       check('git commit -m "wip"', { tool: 'PowerShell' }),
     )
 
-    expect(decision).toBe('ask')
+    expect(decision).toBe('deny')
   })
 
   test('a tool that is not a shell is not gated', async ($, on) => {

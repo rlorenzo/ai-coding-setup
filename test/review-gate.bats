@@ -110,7 +110,7 @@ assert_warned() {
     refute_output --partial '"permissionDecision":"deny"'
 }
 
-# Blocking is the interesting mode; the shipped default is warn.
+# Blocking is the interesting mode, and the shipped default.
 setup_gate() {
     export REVIEW_GATE=block
     unset AI_REVIEW_GATE AI_REVIEW_HEADLESS CI GATE_FORMAT
@@ -914,11 +914,18 @@ EDITOR
     assert_denied
 }
 
-@test "warn is the default mode" {
+@test "block is the default mode" {
     setup_gate; mkrepo; stage_code
     unset REVIEW_GATE
     run gate 'git commit -m "add app"'
-    assert_warned
+    assert_denied
+}
+
+@test "an unknown mode falls back to block, not a weaker gate" {
+    setup_gate; mkrepo; stage_code
+    export REVIEW_GATE=blokc
+    run gate 'git commit -m "add app"'
+    assert_denied
 }
 
 @test "AI_REVIEW_HEADLESS degrades block to warn" {
