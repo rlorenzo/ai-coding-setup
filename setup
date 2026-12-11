@@ -186,13 +186,15 @@ display_permission_summary() {
 # NPM_MIN_AGE_DAYS days ago. Fails when npm is missing, the registry is
 # unreachable, or no release is old enough. Only versions still listed count,
 # so an unpublished release is never picked. (npm prints a bare string, not an
-# array, for a package with one version, hence the flatten.)
+# array, for a package with one version, hence the flatten. npm 12 wraps the
+# whole result in a one-element array, hence the unwrap.)
 npm_aged_version() {
     local pkg="$1"
     command -v npm &>/dev/null || return 1
     npm view "$pkg" time versions --json 2>/dev/null \
         | jq -er --argjson days "$NPM_MIN_AGE_DAYS" '
-            (now - $days * 86400) as $cutoff
+            (if type == "array" then .[0] else . end)
+            | (now - $days * 86400) as $cutoff
             | .versions as $listed
             | .time | to_entries
             | map(select(.key | test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))
