@@ -685,6 +685,25 @@ stub_codex() { # records the argv of `codex exec`, then succeeds
     refute_output --partial "mcp_servers={}"
 }
 
+@test "run_codex gives a plugin's MCP server a placeholder transport so codex can start" {
+    command -v jq >/dev/null || skip "jq not installed"
+    source_lib
+    stub_codex
+    # A plugin server is not in config.toml: enabled=false alone makes a table
+    # with no transport, which codex rejects before running anything.
+    export CODEX_MCP_JSON='[{"name":"cua_repl","enabled":true,"transport":{"type":"stdio","command":"/x/node"}},{"name":"web","enabled":true,"transport":{"type":"streamable_http","url":"https://x"}},{"name":"bare","enabled":true}]'
+    run run_agent codex "a prompt" "Read"
+    assert_success
+    run cat "$BATS_TEST_TMPDIR/codex-argv"
+    assert_line 'mcp_servers.cua_repl.enabled=false'
+    assert_line 'mcp_servers.cua_repl.command="true"'
+    assert_line 'mcp_servers.web.enabled=false'
+    assert_line 'mcp_servers.web.url="http://127.0.0.1:9"'
+    assert_line 'mcp_servers.bare.enabled=false'
+    refute_output --partial 'mcp_servers.bare.command'
+    refute_output --partial 'mcp_servers.bare.url'
+}
+
 @test "run_codex warns about an MCP server name it cannot address" {
     command -v jq >/dev/null || skip "jq not installed"
     source_lib
