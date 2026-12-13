@@ -48,13 +48,36 @@ seed_antigravity_mcp() {
         > "$HOME/$ANTIGRAVITY_DIR/mcp_config.json"
 }
 
-# Put no-op `antigravity` and `npx` stubs on PATH so configure_mcp proceeds.
+# Put a no-op `antigravity` stub and an `npm` stub on PATH so configure_mcp
+# proceeds. The npm stub's `install --prefix <dir> ... <pkg>@<ver>` lays down
+# just the package.json install_mcp_package reads the bin script from.
 stub_tools() {
     mkdir -p "$TEST_TMPDIR/bin"
     printf '#!/bin/sh\nexit 0\n' > "$TEST_TMPDIR/bin/antigravity"
-    printf '#!/bin/sh\nexit 0\n' > "$TEST_TMPDIR/bin/npx"
-    chmod +x "$TEST_TMPDIR/bin/antigravity" "$TEST_TMPDIR/bin/npx"
+    cat > "$TEST_TMPDIR/bin/npm" <<'SH'
+#!/bin/sh
+[ "$1" = install ] || exit 1
+dir=$3; for spec; do :; done; pkg=${spec%@*}
+mkdir -p "$dir/node_modules/$pkg" && echo '{"bin":{"x":"./cli.js"}}' > "$dir/node_modules/$pkg/package.json"
+SH
+    chmod +x "$TEST_TMPDIR/bin/antigravity" "$TEST_TMPDIR/bin/npm"
     export PATH="$TEST_TMPDIR/bin:$PATH"
+}
+
+# The script path setup installs a playwright release at, as written to config.
+playwright_script() {
+    setup_defs
+    bash -c "source '$DEFS'; echo \"\$(mcp_package_dir @playwright/mcp@$1)/node_modules/@playwright/mcp/cli.js\""
+}
+
+# Seed Antigravity's mcp_config.json with playwright already launched by node
+# from an installed release folder.
+seed_antigravity_mcp_node() {
+    local script
+    script=$(playwright_script "$1")
+    mkdir -p "$(dirname "$script")" "$HOME/$ANTIGRAVITY_DIR"
+    jq -n --arg s "$script" '{mcpServers:{playwright:{command:"node",args:[$s]}}}' \
+        > "$HOME/$ANTIGRAVITY_DIR/mcp_config.json"
 }
 
 # Run configure_mcp for Antigravity, answering every prompt with $1.
@@ -222,22 +245,52 @@ antigravity_allow() {
 
 @test "configure_mcp: an older configured release is offered the aged one" {
     stub_tools
-    seed_antigravity_mcp
+    seed_antigravity_mcp_node 0.0.82
     AGED_VERSION=0.0.86 run_configure_antigravity y
     assert_success
     assert_output --partial '@playwright/mcp@0.0.86'
-    # Windows wraps the command in `cmd /c`, so check membership, not the array.
-    run jq -e '.mcpServers.playwright.args | index("@playwright/mcp@0.0.86")' \
-        "$HOME/$ANTIGRAVITY_DIR/mcp_config.json"
-    assert_success
+    assert_equal "$(jq -c '.mcpServers.playwright | [.command, .args]' "$HOME/$ANTIGRAVITY_DIR/mcp_config.json")" \
+        "$(jq -nc --arg s "$(playwright_script 0.0.86)" '["node", [$s]]')"
 }
 
-@test "configure_mcp: the current release is not offered again" {
+@test "configure_mcp: an npx-launched server is moved to node, with no cmd wrapper" {
     stub_tools
     seed_antigravity_mcp
     run_configure_antigravity y
     assert_success
+    assert_equal "$(jq -c '.mcpServers.playwright | [.command, .args]' "$HOME/$ANTIGRAVITY_DIR/mcp_config.json")" \
+        "$(jq -nc --arg s "$(playwright_script 0.0.82)" '["node", [$s]]')"
+    assert [ -f "$(dirname "$(playwright_script 0.0.82)")/package.json" ]
+}
+
+@test "configure_mcp: the current release is not offered again" {
+    stub_tools
+    seed_antigravity_mcp_node 0.0.82
+    run_configure_antigravity y
+    assert_success
     assert_output --partial 'MCP servers already configured'
+}
+
+@test "configure_mcp: a deleted install folder is offered again" {
+    stub_tools
+    seed_antigravity_mcp_node 0.0.82
+    rm -rf "$HOME/.ai-coding-setup"
+    run_configure_antigravity y
+    assert_success
+    assert_output --partial 'MCP servers to add or update'
+}
+
+@test "configure_mcp: adding servers is opt-in, Enter declines" {
+    stub_tools
+    seed_antigravity_mcp
+    setup_defs
+    # Enter alone, not run_configure_antigravity, which turns '' into y.
+    run bash -c "source '$DEFS'; npm_aged_version() { echo 0.0.82; }
+        configure_mcp antigravity Antigravity antigravity" <<< $'\n\n'
+    assert_success
+    assert_output --partial 'Skipped Antigravity MCP servers'
+    assert_equal "$(jq -c '.mcpServers.playwright.args' "$HOME/$ANTIGRAVITY_DIR/mcp_config.json")" \
+        '["@playwright/mcp@0.0.82"]'
 }
 
 @test "configure_mcp: with no release past the gate, nothing is configured" {
@@ -267,4 +320,17 @@ TOML
     assert_failure
     with_defs 'is_mcp_current codex playwright @playwright/mcp@0.0.82'
     assert_success
+}
+
+@test "is_mcp_current: a folder arg matches a script inside it, not a sibling release" {
+    mkdir -p "$HOME/.codex"
+    cat > "$HOME/.codex/config.toml" <<'TOML'
+[mcp_servers.playwright]
+command = "node"
+args = ["/mcp/@playwright/mcp@0.0.86/node_modules/@playwright/mcp/cli.js"]
+TOML
+    with_defs 'is_mcp_current codex playwright /mcp/@playwright/mcp@0.0.86/'
+    assert_success
+    with_defs 'is_mcp_current codex playwright /mcp/@playwright/mcp@0.0.8/'
+    assert_failure
 }

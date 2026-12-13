@@ -75,6 +75,11 @@ MCP_SERVERS=(
     "playwright|npx|@playwright/mcp@AGED|mcp__playwright__*"
 )
 
+# An "npx <pkg>@<version>" server is installed here, one folder per release, and
+# launched as `node <its bin script>`. Run through npx, every agent session keeps
+# an idle npx process (~75 MB) alive next to the real server.
+MCP_HOME="${MCP_HOME:-$HOME/.ai-coding-setup/mcp}"
+
 # Installed at the newest release past the age gate, for the same reason: its
 # installer writes hooks into ~/.codex.
 IMPECCABLE_PKG="impeccable"
@@ -226,6 +231,40 @@ resolve_mcp_servers() {
     done
 }
 
+# Print the folder an npm MCP package release is installed in, as a path node
+# can read on Windows too (C:/Users/... rather than /c/Users/...).
+mcp_package_dir() {
+    local dir="$MCP_HOME/$1"
+    if command -v cygpath &>/dev/null; then cygpath -m "$dir"; else echo "$dir"; fi
+}
+
+# Install an npm MCP package release into its own folder and print the path of
+# its bin script. Usage: install_mcp_package <pkg>@<version>
+# shortcut: older release folders are left behind; prune them if disk use matters.
+install_mcp_package() {
+    local spec="$1" pkg="${1%@*}" dir bin
+    dir=$(mcp_package_dir "$spec")
+    if [[ ! -f "$dir/node_modules/$pkg/package.json" ]]; then
+        mkdir -p "$dir" && npm install --prefix "$dir" --no-audit --no-fund "$spec" &>/dev/null || return 1
+    fi
+    bin=$(jq -er '.bin | if type == "string" then . else (to_entries[0].value) end' \
+        "$dir/node_modules/$pkg/package.json") || return 1
+    echo "$dir/node_modules/$pkg/${bin#./}"
+}
+
+# The args is_mcp_current should look for: an npx server counts as current only
+# once it runs from its installed folder, so an npx-launched entry gets moved.
+# Sets: _mcp_current_args (array)
+mcp_current_args() {
+    _mcp_current_args=("${_mcp_args[@]}")
+    if [[ "$_mcp_command" == npx && ${#_mcp_args[@]} -eq 1 ]]; then
+        local dir
+        dir=$(mcp_package_dir "${_mcp_args[0]}")
+        [[ -d "$dir" ]] || dir="(not installed)"
+        _mcp_current_args=("$dir/")
+    fi
+}
+
 # Parse an MCP_SERVERS entry into name, command, args array, and permission.
 # Sets: _mcp_name, _mcp_command, _mcp_args (array), _mcp_permission
 parse_mcp_server() {
@@ -268,7 +307,8 @@ is_mcp_configured() {
 }
 
 # Check that a configured MCP server already runs with exactly these args, so a
-# server set up at an older release is offered the newer one.
+# server set up at an older release is offered the newer one. An arg ending in
+# "/" is a folder: any configured arg inside it matches.
 # Usage: is_mcp_current <tool> <server_name> [args...]
 is_mcp_current() {
     local tool="$1" name="$2" arg file
@@ -278,14 +318,17 @@ is_mcp_current() {
     for arg in "$@"; do
         if [[ "$tool" == codex ]]; then
             # Only this server's table, skipping comment lines.
-            awk -v sec="[mcp_servers.${name}]" -v want="\"$arg\"" '
+            local want="\"$arg\""
+            [[ "$arg" == */ ]] && want="\"$arg"
+            awk -v sec="[mcp_servers.${name}]" -v want="$want" '
                 $0 == sec { in_sec = 1; next }
                 /^\[/ { in_sec = 0 }
                 in_sec && !/^[[:space:]]*#/ && index($0, want) { found = 1; exit }
                 END { exit !found }
             ' "$file" || return 1
         else
-            jq -e --arg n "$name" --arg a "$arg" '.mcpServers[$n].args | index($a)' \
+            jq -e --arg n "$name" --arg a "$arg" '.mcpServers[$n].args
+                | any(.[]; . == $a or (($a | endswith("/")) and startswith($a)))' \
                 "$file" &>/dev/null || return 1
         fi
     done
@@ -296,8 +339,15 @@ is_mcp_current() {
 add_mcp_server() {
     local tool="$1" name="$2" cmd="$3"
     shift 3
-    # On Windows, npx/node commands need a cmd /c wrapper for stdio MCP servers
-    if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* || "$(uname -s)" == CYGWIN* ]]; then
+    if [[ "$cmd" == npx && $# -eq 1 ]]; then
+        local script
+        script=$(install_mcp_package "$1") || return 1
+        cmd="node"
+        set -- "$script"
+    fi
+    # On Windows, npx is a .cmd file, so it needs a cmd /c wrapper for stdio
+    # MCP servers; node.exe does not.
+    if [[ "$cmd" == npx ]] && [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* || "$(uname -s)" == CYGWIN* ]]; then
         set -- "$cmd" "$@"
         cmd="cmd"
         set -- "/c" "$@"
@@ -405,8 +455,8 @@ configure_mcp() {
         return
     fi
 
-    if ! command -v npx &>/dev/null; then
-        print_warning "npx not found, skipping MCP servers (install Node.js)"
+    if ! command -v npm &>/dev/null; then
+        print_warning "npm not found, skipping MCP servers (install Node.js)"
         return
     fi
 
@@ -421,7 +471,8 @@ configure_mcp() {
     local missing_mcp=()
     for server_def in "${MCP_SERVERS[@]}"; do
         parse_mcp_server "$server_def"
-        is_mcp_current "$tool" "$_mcp_name" "${_mcp_args[@]}" && continue
+        mcp_current_args
+        is_mcp_current "$tool" "$_mcp_name" "${_mcp_current_args[@]}" && continue
         missing_mcp+=("$server_def")
     done
 
@@ -435,7 +486,8 @@ configure_mcp() {
         display_mcp_list "${missing_mcp[@]}"
         echo ""
 
-        if prompt_yes_no "  Add/update MCP server configuration?"; then
+        # Opt-in: each server is a process in every agent session, used or not.
+        if prompt_yes_no "  Add/update MCP server configuration?" n; then
             for server_def in "${missing_mcp[@]}"; do
                 parse_mcp_server "$server_def"
                 # The CLIs refuse to add over an existing entry; the JSON
