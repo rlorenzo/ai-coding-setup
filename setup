@@ -240,7 +240,6 @@ mcp_package_dir() {
 
 # Install an npm MCP package release into its own folder and print the path of
 # its bin script. Usage: install_mcp_package <pkg>@<version>
-# shortcut: older release folders are left behind; prune them if disk use matters.
 install_mcp_package() {
     local spec="$1" pkg="${1%@*}" dir bin
     dir=$(mcp_package_dir "$spec")
@@ -250,6 +249,24 @@ install_mcp_package() {
     bin=$(jq -er '.bin | if type == "string" then . else (to_entries[0].value) end' \
         "$dir/node_modules/$pkg/package.json") || return 1
     echo "$dir/node_modules/$pkg/${bin#./}"
+}
+
+# Remove installed MCP release folders that no tool's MCP config launches any
+# more. A folder another tool still points at (one whose update was declined)
+# is kept.
+prune_mcp_releases() {
+    local nm dir tool file in_use
+    for nm in "$MCP_HOME"/*/node_modules "$MCP_HOME"/@*/*/node_modules; do
+        [[ -d "$nm" ]] || continue
+        dir=$(mcp_package_dir "${nm#"$MCP_HOME"/}")
+        dir="${dir%/node_modules}/"
+        in_use=false
+        for tool in claude codex copilot antigravity kimi; do
+            file=$(mcp_config_file "$tool")
+            if [[ -f "$file" ]] && grep -qF "$dir" "$file"; then in_use=true; break; fi
+        done
+        $in_use || rm -rf "${nm%/node_modules}"
+    done
 }
 
 # The args is_mcp_current should look for: an npx server counts as current only
@@ -1937,6 +1954,9 @@ for tool in "${selected_tools[@]}"; do
             ;;
     esac
 done
+
+# Every tool's MCP config is final now, so drop releases none of them use.
+prune_mcp_releases
 
 # ---- install the `gh stack` extension ---------------------------------------
 

@@ -454,7 +454,7 @@ The setup script can configure [Model Context Protocol (MCP)](https://modelconte
 
 The step is opt-in: the prompt defaults to No, because every configured server starts as a process in every agent session whether you use it or not. Answer `y` to add or update them.
 
-An npm-based server is installed once into its own folder, `~/.ai-coding-setup/mcp/<package>@<version>` (override with `MCP_HOME`), and launched as `node <its script>`. Earlier versions of `setup` launched it through `npx`, which keeps an idle npx process (about 75 MB) alive beside the real server in every session; re-running `setup` and answering `y` moves an npx entry over. Old release folders are not removed, so delete them by hand if disk space matters.
+An npm-based server is installed once into its own folder, `~/.ai-coding-setup/mcp/<package>@<version>` (override with `MCP_HOME`), and launched as `node <its script>`. Earlier versions of `setup` launched it through `npx`, which keeps an idle npx process (about 75 MB) alive beside the real server in every session; re-running `setup` and answering `y` moves an npx entry over. A release folder is deleted once no tool's MCP config launches it.
 
 MCP servers are added via each tool's `mcp add` CLI command at user scope. Tools without one (Copilot, Antigravity, Kimi Code) get their JSON config file edited directly; for Kimi that is `~/.kimi-code/mcp.json`, whose only built-in editor is the interactive `/mcp-config` TUI command.
 

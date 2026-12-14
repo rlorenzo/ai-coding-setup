@@ -334,3 +334,14 @@ TOML
     with_defs 'is_mcp_current codex playwright /mcp/@playwright/mcp@0.0.8/'
     assert_failure
 }
+
+@test "prune_mcp_releases: removes only releases no MCP config launches" {
+    # 0.0.86 is in use, 0.0.8 is a prefix of it, 0.0.82 is unused.
+    seed_antigravity_mcp_node 0.0.86
+    mkdir -p "$(dirname "$(playwright_script 0.0.8)")" "$(dirname "$(playwright_script 0.0.82)")"
+    with_defs 'prune_mcp_releases'
+    assert_success
+    assert [ -d "$(dirname "$(playwright_script 0.0.86)")" ]
+    assert [ ! -e "$(playwright_script 0.0.8 | sed 's|/node_modules/.*||')" ]
+    assert [ ! -e "$(playwright_script 0.0.82 | sed 's|/node_modules/.*||')" ]
+}
