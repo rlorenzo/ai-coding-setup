@@ -280,6 +280,18 @@ cleanup_run() {
 # aborts is counted too. RUN_STATUS stays "aborted" until the loop gets
 # somewhere better.
 RUN_STATUS="aborted"
+
+# Work from a copy of the prompts. The installed ones are symlinks into the
+# clone, so an agent working there can edit them mid-run, and the hash in the
+# metrics would then name a text some steps never saw.
+mkdir "$TMPDIR_REVIEW/prompts"
+cp "${_required_prompts[@]}" "$TMPDIR_REVIEW/prompts/"
+RUN_PROMPTS_HASH=$(cat "${_required_prompts[@]}" | git hash-object --stdin)
+EDITOR_REFINEMENT_PROMPT="$TMPDIR_REVIEW/prompts/${EDITOR_REFINEMENT_PROMPT##*/}"
+EDITOR_RESPONSE_PROMPT="$TMPDIR_REVIEW/prompts/${EDITOR_RESPONSE_PROMPT##*/}"
+REVIEWER_INITIAL_PROMPT="$TMPDIR_REVIEW/prompts/${REVIEWER_INITIAL_PROMPT##*/}"
+REVIEWER_FOLLOWUP_PROMPT="$TMPDIR_REVIEW/prompts/${REVIEWER_FOLLOWUP_PROMPT##*/}"
+
 RUN_STEPS_FILE="$TMPDIR_REVIEW/steps.tsv"
 RUN_FINDINGS_FILE="$TMPDIR_REVIEW/findings.tsv"
 : > "$RUN_STEPS_FILE"
@@ -291,11 +303,10 @@ start_tree="" refined_tree="" scope_files=0 scope_lines=0
 record_run() {
     [[ -n "${RUN_LOG_ROOT:-}" && -s "$RUN_STEPS_FILE" ]] || return 0
     command -v jq >/dev/null 2>&1 || return 0
-    local prompts refinement_lines=null fields
-    prompts=$(cat "${_required_prompts[@]}" | git hash-object --stdin) || return 0
+    local refinement_lines=null fields
     [[ "$SKIP_REFINEMENT" == true ]] || refinement_lines=$(changed_lines_between "$start_tree" "$refined_tree")
     fields=$(jq -nc --arg project "$(basename "$PROJECT_ROOT")" --arg status "$RUN_STATUS" \
-        --arg editor "$EDITOR_AGENT" --arg reviewer "$REVIEWER_AGENT" --arg prompts "${prompts:0:12}" \
+        --arg editor "$EDITOR_AGENT" --arg reviewer "$REVIEWER_AGENT" --arg prompts "${RUN_PROMPTS_HASH:0:12}" \
         --argjson seconds "$(( $(date +%s) - start_time ))" --argjson cycles "$iteration" \
         --argjson files "$scope_files" --argjson lines "$scope_lines" \
         --argjson refinement_lines "$refinement_lines" \
@@ -464,6 +475,10 @@ write_status "This may take several minutes..." "$DIM"
 
 write_reviewer_diff
 
+# True while the latest review call failed or was stopped. Its report may be
+# partial, so a clean verdict in it does not count.
+review_failed=false
+
 review_prompt=$(read_prompt_file "$REVIEWER_INITIAL_PROMPT")
 review_task="$review_prompt
 
@@ -479,6 +494,7 @@ AGENT_LOG="$RUN_LOG_DIR/3-review-initial.$REVIEWER_AGENT.log" AGENT_READ_ONLY=1 
 cleanup_agent_artifacts "$REVIEWER_AGENT" "$pre_snapshot" "reviewer"
 
 if [[ $local_exit -ne 0 ]]; then
+    review_failed=true
     write_status "$REVIEWER_AGENT code review exited with code $local_exit" "$YELLOW"
     write_status "Log: $RUN_LOG_DIR/3-review-initial.$REVIEWER_AGENT.log" "$YELLOW"
 fi
@@ -504,11 +520,14 @@ iteration_log+=$'\n### Initial Review\n'
 iteration_log+="Issue counts: $counts"$'\n'
 
 # ---- Feedback loop -------------------------------------------------------
-followup_failed=false
 while [[ $iteration -lt $MAX_ITERATIONS ]]; do
     if test_review_clean; then
         echo ""
-        write_status "Review is clean: no High or Medium issues!" "$GREEN"
+        if $review_failed; then
+            write_status "The report says clean, but the review failed, so it does not count" "$RED"
+        else
+            write_status "Review is clean: no High or Medium issues!" "$GREEN"
+        fi
         break
     fi
 
@@ -582,17 +601,18 @@ The loop reads your report from agent-code-review.md and stops if this run did n
 
     if [[ $local_exit -ne 0 ]]; then
         write_status "$REVIEWER_AGENT follow-up review failed (exit $local_exit), aborting review loop" "$YELLOW"
-        followup_failed=true
+        review_failed=true
         break
     fi
 
     if [[ "$review_rewritten" == false ]]; then
         write_status "$REVIEWER_AGENT follow-up review exited 0 without rewriting the review file, aborting review loop" "$RED"
         write_status "Log: $RUN_LOG_DIR/6.$iteration-review.$REVIEWER_AGENT.log" "$RED"
-        followup_failed=true
+        review_failed=true
         break
     fi
 
+    review_failed=false
     counts=$(get_review_issue_counts)
     write_status "After cycle $iteration: $counts"
     printf '%s\t%s\n' "$((iteration + 1))" "$counts" >> "$RUN_FINDINGS_FILE"
@@ -608,7 +628,7 @@ done
 elapsed_display=$(format_elapsed "$start_time")
 
 is_clean=false
-test_review_clean && is_clean=true
+! $review_failed && test_review_clean && is_clean=true
 
 final_diff=$(scope_diff --stat 2>&1) || true
 scope_diff > "$final_diff_file" 2>&1 || true
@@ -624,9 +644,9 @@ fi
 if $is_clean; then
     final_status="CLEAN - all issues resolved"
     RUN_STATUS="clean"
-elif $followup_failed; then
+elif $review_failed; then
     # RUN_STATUS stays "aborted".
-    final_status="ABORTED - the last follow-up review failed, so the latest fixes are not reviewed"
+    final_status="ABORTED - the last review failed, so the latest changes are not reviewed"
 else
     final_status="MAX ITERATIONS REACHED - some issues remain"
     RUN_STATUS="needs-review"

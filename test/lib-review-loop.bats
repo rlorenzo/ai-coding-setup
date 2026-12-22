@@ -784,6 +784,7 @@ stub_codex() { # records the argv of `codex exec`, then succeeds
     chmod +x "$TEST_TMPDIR/stub/agy"
     PATH="$TEST_TMPDIR/stub:$PATH"
 
+    mkdir "$TEST_TMPDIR/review"
     TMPDIR_REVIEW="$TEST_TMPDIR/review" AGENT_READ_ONLY=1 run run_antigravity "p"
     assert_success
     assert_output --partial -- "--add-dir $TEST_TMPDIR/review"
@@ -853,30 +854,66 @@ stub_argv() { # stub_argv <cli>
     REVIEW_LOOP_AGENT_TIMEOUT=soon run agent_timeout_minutes;   assert_output 45
 }
 
-@test "run_limited stops a command at the limit with exit 124" {
-    source_lib
-    timeout_command >/dev/null || skip "no timeout(1) here"
-    # One second, not one minute.
-    agent_timeout_minutes() { echo 1; }
-    eval "$(declare -f run_limited | sed 's/minutes \* 60/minutes * 1/')"
-    run run_limited sleep 20
-    [ "$status" -eq 124 ]
+# Shortens the limit to one second and the grace period to two.
+shorten_limit() {
+    _agent_limit_seconds() { echo 1; }
+    # shellcheck disable=SC2034  # read by the library
+    AGENT_KILL_GRACE=2
 }
 
-@test "run_limited still runs the command, with its stdin and status, where timeout is missing" {
+@test "a timed-out agent takes its children with it and releases the log pipe" {
+    source_lib
+    shorten_limit
+    # The child inherits stdout, as a test runner would, and outlives a CLI
+    # that is stopped on its own.
+    mkdir -p "$TEST_TMPDIR/stub"
+    printf '#!/usr/bin/env bash\nsleep 60 &\necho $! > "%s"\nwait\n' "$TEST_TMPDIR/child" > "$TEST_TMPDIR/stub/claude"
+    chmod +x "$TEST_TMPDIR/stub/claude"
+    PATH="$TEST_TMPDIR/stub:$PATH"
+
+    SECONDS=0
+    AGENT_LOG="$TEST_TMPDIR/step.log" run run_agent claude "p" "Read"
+    [ "$status" -eq 124 ]
+    [ "$SECONDS" -lt 30 ]
+    run kill -0 "$(cat "$TEST_TMPDIR/child")"
+    assert_failure
+}
+
+@test "a child that ignores TERM is killed after the grace period" {
+    source_lib
+    shorten_limit
+    # shellcheck disable=SC2016  # expanded by the inner shell
+    run run_limited bash -c 'bash -c "trap \"\" TERM; while :; do sleep 1; done" & echo $! > "$0"; wait' "$TEST_TMPDIR/child"
+    [ "$status" -eq 124 ]
+    run kill -0 "$(cat "$TEST_TMPDIR/child")"
+    assert_failure
+}
+
+@test "run_limited cleans up after a watcher stopped mid-setup" {
     source_lib
     # shellcheck disable=SC2329  # called by the library
-    timeout_command() { return 1; }
+    _watch_agent() { : > "$3.watch"; sleep 2; }
+    mkdir "$TEST_TMPDIR/review"
+    TMPDIR_REVIEW="$TEST_TMPDIR/review" run run_limited sleep 1
+    assert_success
+    run ls -A "$TEST_TMPDIR/review"
+    assert_output ""
+}
+
+@test "run_limited passes stdin and the exit status through" {
+    source_lib
     piped() { printf hello | run_limited bash -c 'cat; exit 3'; }
     run piped
     [ "$status" -eq 3 ]
     assert_output "hello"
+
+    REVIEW_LOOP_AGENT_TIMEOUT=0 run piped
+    [ "$status" -eq 3 ]
+    assert_output "hello"
 }
 
-@test "time_budget_note states a hard stop only when one is enforced" {
+@test "time_budget_note states the hard stop, unless it is off" {
     source_lib
-    # shellcheck disable=SC2329  # called by the library
-    timeout_command() { echo timeout; }
     run time_budget_note 15
     assert_output --partial "within about 15 minutes"
     assert_output --partial "stopped at 45 minutes"
@@ -888,11 +925,6 @@ stub_argv() { # stub_argv <cli>
     # Never aims past the limit.
     REVIEW_LOOP_AGENT_TIMEOUT=5 run time_budget_note 15
     assert_output --partial "within about 5 minutes"
-
-    # shellcheck disable=SC2329  # called by the library
-    timeout_command() { return 1; }
-    run time_budget_note 15
-    refute_output --partial "stopped at"
 }
 
 @test "run_agent says so when an agent was stopped at the limit, logged or not" {

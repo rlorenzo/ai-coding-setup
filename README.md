@@ -292,7 +292,7 @@ jq -s 'group_by(.prompts)[] | {prompts: .[0].prompts, runs: length,
 
 It needs `jq`, and nothing in it leaves your machine.
 
-**Effort and time.** Refinement runs at medium effort and the summary at low; fixing findings and reviewing use each CLI's own default. The editor is told how long to aim for (15 minutes for refinement, 10 per fix cycle), and any agent call is stopped at 45 minutes. All of it can be changed with the [environment variables](#configuration) below. Copilot and Kimi ignore the effort settings, and the hard stop needs `timeout` or `gtimeout` on your `PATH`.
+**Effort and time.** Refinement runs at medium effort and the summary at low; fixing findings and reviewing use each CLI's own default. The editor is told how long to aim for (15 minutes for refinement, 10 per fix cycle), and any agent call is stopped at 45 minutes. All of it can be changed with the [environment variables](#configuration) below. The stop covers everything the agent started, such as a hung test runner. Copilot and Kimi ignore the effort settings.
 
 ### plan-review-loop
 

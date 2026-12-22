@@ -166,43 +166,109 @@ agent_timeout_minutes() {
     printf '%s\n' "$minutes"
 }
 
-# Print the name of a working timeout(1), or fail.  Probed by running it:
-# Windows ships an unrelated timeout.exe, and older macOS has none at all
-# (Homebrew's coreutils installs it as gtimeout).
-timeout_command() {
-    local bin
-    for bin in timeout gtimeout; do
-        if "$bin" --foreground -k 1 5 true >/dev/null 2>&1; then
-            printf '%s\n' "$bin"
-            return 0
-        fi
-    done
-    return 1
+# The same limit in seconds; a function of its own so tests can shorten it.
+_agent_limit_seconds() { echo "$(( $(agent_timeout_minutes) * 60 ))"; }
+
+# Seconds a stopped agent gets to exit before it is killed.
+AGENT_KILL_GRACE=30
+
+# Print every descendant of process $1, leaving out process $2 and anything
+# below it.  `ps -ef` has the PID and PPID in columns 2 and 3 on macOS, Linux
+# and Git Bash alike.
+_descendants() {
+    ps -ef 2>/dev/null | awk -v root="$1" -v skip="$2" '
+        NR > 1 { parent[$2] = $3 }
+        END {
+            tree[root] = 1
+            do {
+                found = 0
+                for (pid in parent)
+                    if (pid != skip && !(pid in tree) && (parent[pid] in tree)) { tree[pid] = 1; found = 1 }
+            } while (found)
+            for (pid in tree) if (pid != root) print pid
+        }'
 }
 
-# Run a CLI under the agent time limit, or without one where no timeout(1)
-# exists.  Exits 124 when the limit is hit.
-# --foreground keeps the agent in the loop's process group; without it Ctrl-C
-# would stop the loop and leave the agent editing the tree on its own.
-run_limited() {
-    local minutes bin
-    minutes=$(agent_timeout_minutes)
-    if (( minutes > 0 )) && bin=$(timeout_command); then
-        "$bin" --foreground -k 30 "$(( minutes * 60 ))" "$@"
-    else
-        "$@"
-    fi
+# Print those of the given PIDs that are still running.
+_still_running() {
+    local pid
+    for pid in "$@"; do
+        ! kill -0 "$pid" 2>/dev/null || echo "$pid"
+    done
 }
+
+# Wait out the limit, then stop everything run_limited's shell started.
+#   $1: that shell's PID   $2: limit in seconds   $3: file to mark on timeout
+_watch_agent() {
+    local owner="$1" limit="$2" state="$3" self pids waited=0
+    sh -c 'echo "$PPID"' > "$state.watch"
+    read -r self < "$state.watch"
+    rm -f "$state.watch"
+
+    SECONDS=0
+    while (( SECONDS < limit )); do
+        sleep 1
+        kill -0 "$owner" 2>/dev/null || return 0   # the loop was interrupted
+    done
+
+    echo timeout > "$state"
+    # Listed before the first signal: once the agent dies its children belong
+    # to init and can no longer be found through it.
+    pids=$(_descendants "$owner" "$self")
+    # shellcheck disable=SC2086  # one PID per word
+    kill -TERM $pids 2>/dev/null || true
+    # shellcheck disable=SC2086
+    while [[ -n "$(_still_running $pids)" ]] && (( waited++ < AGENT_KILL_GRACE )); do sleep 1; done
+    # shellcheck disable=SC2046,SC2086
+    kill -KILL $(_still_running $pids) 2>/dev/null || true
+}
+
+# Run a CLI under the agent time limit.  Exits 124 when the limit is hit.
+# Not timeout(1): with --foreground it stops only the CLI, and a test runner
+# left behind holds the log pipe open so the step never ends; without it the
+# CLI leaves the terminal's process group and Ctrl-C no longer reaches it.
+# Here the agent stays in the foreground and a watcher stops the whole tree.
+# The body is a subshell, so its PID roots a tree holding nothing but the agent.
+run_limited() (
+    limit=$(_agent_limit_seconds)
+    if (( limit == 0 )); then
+        "$@"
+        exit
+    fi
+
+    state=$(mktemp "${TMPDIR_REVIEW:-${TMPDIR:-/tmp}}/agent-limit.XXXXXX") || exit 1
+    # bash 3.2 has no BASHPID; a child's PPID is this subshell.
+    sh -c 'echo "$PPID"' > "$state"
+    read -r owner < "$state"
+    : > "$state"
+
+    # Off the log pipe, or the watcher itself would keep it open.
+    _watch_agent "$owner" "$limit" "$state" </dev/null >/dev/null 2>&1 &
+    watcher=$!
+
+    rc=0
+    "$@" || rc=$?
+
+    if [[ -s "$state" ]]; then
+        wait "$watcher" 2>/dev/null || true   # it may still be killing leftovers
+        rc=124
+    else
+        kill "$watcher" 2>/dev/null || true
+        wait "$watcher" 2>/dev/null || true
+    fi
+    rm -f "$state" "$state.watch"   # the watcher may have been stopped before removing its own
+    exit "$rc"
+)
 
 # Print the note that tells an editor how long it has, for appending to a
-# prompt.  The hard stop is mentioned only where it is really enforced.
+# prompt.
 #   $1: minutes to aim for
 time_budget_note() {
     local aim="$1" limit
     limit=$(agent_timeout_minutes)
     (( limit == 0 || aim < limit )) || aim="$limit"
     printf '\n\nTIME: aim to finish within about %s minutes; earlier is better once the work is right.' "$aim"
-    if (( limit > 0 )) && timeout_command >/dev/null; then
+    if (( limit > 0 )); then
         printf ' This step is stopped at %s minutes and the working tree is reviewed as it stands, so do not leave an edit half made.' "$limit"
     fi
 }

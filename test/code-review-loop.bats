@@ -496,3 +496,51 @@ last_run() { # last_run <jq filter>
     assert_failure
     [ "$(last_run .status)" = "aborted" ]
 }
+
+@test "a clean verdict from a review that failed is not a clean run" {
+    init_staged_repo repo
+    # Writes the clean report, then dies, as a reviewer stopped at the limit can.
+    write_stub_agent
+    echo 'exit 1' >> stub/claude
+    use_checkout_prompts
+
+    run "$BIN" -s -m 1 -e claude -r claude
+    assert_output --partial "NEEDS REVIEW"
+    [ "$(last_run .status)" = "aborted" ]
+    # The receipt is what lets a commit through the gate.
+    [ "$(jq -r '.[0].verdict' .git/ai-review/receipts.json | tr -d '\r')" = "needs-review" ]
+}
+
+@test "a clean verdict from a follow-up that failed is not a clean run" {
+    init_staged_repo repo
+    write_counting_stub_agent
+    # Call 3 is the follow-up review.
+    # shellcheck disable=SC2016  # expanded inside the stub
+    sed -i.bak 's/^exit 0$/[ "$n" = 3 ] || exit 0; echo "Verdict: good to go" > agent-code-review.md; exit 1/' stub/claude
+    use_checkout_prompts
+
+    run "$BIN" -s -m 5 -e claude -r claude
+    assert_output --partial "NEEDS REVIEW"
+    [ "$(last_run '[.status, .cycles]')" = '["aborted",1]' ]
+    [ "$(jq -r '.[0].verdict' .git/ai-review/receipts.json | tr -d '\r')" = "needs-review" ]
+}
+
+@test "a prompt edited mid-run changes neither the later steps nor the hash" {
+    init_staged_repo repo
+    cp -R "$PROJECT_ROOT/prompts" "$BATS_TEST_TMPDIR/prompts"
+    local prompt_log="$BATS_TEST_TMPDIR/prompts.log"
+    STUB_PROMPT_LOG="$prompt_log" write_stub_agent "echo EDITED-MID-RUN >> '$BATS_TEST_TMPDIR/prompts/code-review.md'"
+    use_checkout_prompts
+    export AI_CODING_SETUP_PROMPTS_DIR="$BATS_TEST_TMPDIR/prompts"
+    local before
+    before=$(cd "$BATS_TEST_TMPDIR/prompts" \
+        && cat code-refinement.md code-review-response.md code-review.md code-review-followup.md | git hash-object --stdin)
+
+    run "$BIN" -m 1 -e claude -r claude
+    assert_success
+    grep -q EDITED-MID-RUN "$BATS_TEST_TMPDIR/prompts/code-review.md"
+    run grep -c EDITED-MID-RUN "$prompt_log"
+    assert_output 0
+    [ -s "$prompt_log" ]
+    [ "$(last_run .prompts)" = "${before:0:12}" ]
+}
