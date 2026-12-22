@@ -8,7 +8,8 @@
 #   2. Editor agent reads plan + feedback, improves plan, writes response
 #   3. Reviewer re-reviews, provides new feedback or signals NO_FURTHER_FEEDBACK
 #   4. Repeat until satisfied or max iterations
-#   5. Claude writes a narrative summary to plan-review-summary.md
+#   5. Editor agent writes a narrative summary to plan-review-summary.md,
+#      unless the plan was not changed
 #
 # Agent roles are configurable via ~/.ai-coding-setup.conf and CLI flags.
 # ---------------------------------------------------------------------------
@@ -32,6 +33,10 @@ report_unexpected_exits
 EDITOR_AGENT="claude"
 REVIEWER_AGENT="codex"
 load_config
+
+# Reasoning effort for the summary; empty means the CLI's own default. The
+# review and improvement steps always use that default.
+SUMMARY_EFFORT="${REVIEW_LOOP_SUMMARY_EFFORT-low}"
 
 MAX_ITERATIONS=5
 PLAN_FILE=""
@@ -155,7 +160,7 @@ write_status "This may take several minutes..." "$DIM"
 reviewer_prompt=$(read_prompt_file "$REVIEWER_INITIAL_PROMPT")
 review_task="$reviewer_prompt
 
-IMPORTANT: You MUST write your review to the file feedback-plan.md in the project root. Do NOT create any other files.
+The loop reads your review from feedback-plan.md in the project root and treats a missing file as a failed review, so always write it. Create no other files.
 The plan file to review is: $PLAN_FILE"
 
 pre_snapshot="$TMPDIR_REVIEW/pre-review-initial.txt"
@@ -202,7 +207,7 @@ while [[ $reviewer_iterations -lt $MAX_ITERATIONS ]]; do
     write_status "This may take several minutes..." "$DIM"
 
     editor_prompt=$(build_improvement_prompt \
-        "$PLAN_FILE_PATH" "$FEEDBACK_FILE" "$REVIEWER_AGENT" "$reviewer_iterations" "$MAX_ITERATIONS")
+        "$PLAN_FILE_PATH" "$FEEDBACK_FILE" "$REVIEWER_AGENT" "$reviewer_iterations" "$MAX_ITERATIONS")$(time_budget_note 10)
 
     pre_snapshot="$TMPDIR_REVIEW/pre-editor-cycle-$reviewer_iterations.txt"
     snapshot_untracked > "$pre_snapshot"
@@ -236,7 +241,7 @@ while [[ $reviewer_iterations -lt $MAX_ITERATIONS ]]; do
     followup_task="$followup_prompt
 
 The plan file is: $PLAN_FILE
-IMPORTANT: Write ALL output (feedback or NO_FURTHER_FEEDBACK) to the file feedback-plan.md. Do NOT create any other files."
+The loop reads only feedback-plan.md, so put your whole answer there, whether feedback or NO_FURTHER_FEEDBACK. Create no other files."
 
     pre_snapshot="$TMPDIR_REVIEW/pre-review-cycle-$reviewer_iterations.txt"
     snapshot_untracked > "$pre_snapshot"
@@ -279,13 +284,19 @@ fi
 # Diff initial vs final plan
 plan_diff=$(git diff --no-index -- "$TMPDIR_REVIEW/plan-initial.md" "$PLAN_FILE_PATH" 2>&1) || true
 
-write_status "Plan diff saved for summary agent" "$DIM"
-
 # ---- Editor writes the improvement summary --------------------------------
-write_step "Final" "$EDITOR_AGENT: Writing plan improvement summary"
 # Clear any summary left by a previous run so the post-run existence check
 # below reflects this run, not a stale artifact
 rm -f "$SUMMARY_FILE" 2>/dev/null || true
+
+# No improvement cycle ran and the plan is as it was: nothing to summarize.
+summary_needed=true
+if [[ $reviewer_iterations -eq 0 ]] && cmp -s "$TMPDIR_REVIEW/plan-initial.md" "$PLAN_FILE_PATH"; then
+    summary_needed=false
+fi
+
+if $summary_needed; then
+write_step "Final" "$EDITOR_AGENT: Writing plan improvement summary"
 
 if $reviewer_satisfied; then
     reviewer_status_label="satisfied"
@@ -331,7 +342,7 @@ Be concise and focus on the substance of improvements, not process details.
 Do not create any other files. Do not stage or commit anything."
 
 local_exit=0
-run_agent "$EDITOR_AGENT" "$summary_prompt" "Read,Write,Grep,Glob" || local_exit=$?
+AGENT_EFFORT="$SUMMARY_EFFORT" run_agent "$EDITOR_AGENT" "$summary_prompt" "Read,Write,Grep,Glob" || local_exit=$?
 
 if [[ $local_exit -ne 0 ]]; then
     write_status "$EDITOR_AGENT summary generation exited with code $local_exit" "$YELLOW"
@@ -339,6 +350,7 @@ fi
 if [[ ! -f "$SUMMARY_FILE" ]]; then
     write_status "No summary file created; $EDITOR_AGENT may have failed" "$YELLOW"
 fi
+fi # summary_needed (body unindented: the prompt above is one long string)
 
 # ---- Cleanup intermediate files -----------------------------------------
 # Only remove feedback file when it contains no valid content (NO_FURTHER_FEEDBACK)
@@ -366,6 +378,8 @@ echo -e " Plan     : $PLAN_FILE"
 [[ -f "$FEEDBACK_FILE" ]] && echo -e " Feedback : feedback-plan.md"
 if [[ -f "$SUMMARY_FILE" ]]; then
     echo -e " Summary  : plan-review-summary.md"
+elif ! $summary_needed; then
+    echo " Summary  : none (the plan was not changed)"
 else
     echo -e " Summary  : ${YELLOW}not created${NC}"
 fi

@@ -156,7 +156,62 @@ validate_positive_int() {
     fi
 }
 
+# ---- agent limits ---------------------------------------------------------
+
+# Print the minutes one agent call may run before it is stopped.  A backstop
+# for a stuck agent, set well above a normal step; 0 turns it off.
+agent_timeout_minutes() {
+    local minutes="${REVIEW_LOOP_AGENT_TIMEOUT:-45}"
+    [[ "$minutes" =~ ^(0|[1-9][0-9]*)$ ]] || minutes=45
+    printf '%s\n' "$minutes"
+}
+
+# Print the name of a working timeout(1), or fail.  Probed by running it:
+# Windows ships an unrelated timeout.exe, and older macOS has none at all
+# (Homebrew's coreutils installs it as gtimeout).
+timeout_command() {
+    local bin
+    for bin in timeout gtimeout; do
+        if "$bin" --foreground -k 1 5 true >/dev/null 2>&1; then
+            printf '%s\n' "$bin"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Run a CLI under the agent time limit, or without one where no timeout(1)
+# exists.  Exits 124 when the limit is hit.
+# --foreground keeps the agent in the loop's process group; without it Ctrl-C
+# would stop the loop and leave the agent editing the tree on its own.
+run_limited() {
+    local minutes bin
+    minutes=$(agent_timeout_minutes)
+    if (( minutes > 0 )) && bin=$(timeout_command); then
+        "$bin" --foreground -k 30 "$(( minutes * 60 ))" "$@"
+    else
+        "$@"
+    fi
+}
+
+# Print the note that tells an editor how long it has, for appending to a
+# prompt.  The hard stop is mentioned only where it is really enforced.
+#   $1: minutes to aim for
+time_budget_note() {
+    local aim="$1" limit
+    limit=$(agent_timeout_minutes)
+    (( limit == 0 || aim < limit )) || aim="$limit"
+    printf '\n\nTIME: aim to finish within about %s minutes; earlier is better once the work is right.' "$aim"
+    if (( limit > 0 )) && timeout_command >/dev/null; then
+        printf ' This step is stopped at %s minutes and the working tree is reviewed as it stands, so do not leave an edit half made.' "$limit"
+    fi
+}
+
 # ---- agent execution ------------------------------------------------------
+#
+# AGENT_EFFORT, set on a run_agent call, picks the reasoning effort for that
+# call.  Unset or empty leaves the CLI's own default.  Honoured by claude,
+# codex and antigravity; copilot and kimi run at their defaults.
 
 # Run Claude Code with a prompt and optional tool restrictions.
 # Disables all MCP servers to keep autonomous runs scoped to local work.
@@ -179,7 +234,8 @@ run_claude() {
     if [[ "${AGENT_READ_ONLY:-}" == 1 ]]; then
         flags+=(--tools "$tools" --disallowedTools Bash)
     fi
-    printf '%s' "$prompt" | claude "${flags[@]}" \
+    [[ -z "${AGENT_EFFORT:-}" ]] || flags+=(--effort "$AGENT_EFFORT")
+    printf '%s' "$prompt" | run_limited claude "${flags[@]}" \
         --strict-mcp-config --mcp-config '{"mcpServers":{}}'
 }
 
@@ -230,7 +286,10 @@ $prompt"
             echo -e "${YELLOW:-}WARNING: cannot disable codex MCP server '$name' for this run (not a bare TOML key).${NC:-}" >&2
         fi
     done < <(_codex_mcp_server_names)
-    echo "$wrapped" | codex exec --sandbox workspace-write --skip-git-repo-check "${mcp_off[@]}" -
+    # codex exec has no effort flag; the config key is the only way in.
+    local -a flags=(--sandbox workspace-write --skip-git-repo-check)
+    [[ -z "${AGENT_EFFORT:-}" ]] || flags+=(--config "model_reasoning_effort=\"$AGENT_EFFORT\"")
+    echo "$wrapped" | run_limited codex exec "${flags[@]}" "${mcp_off[@]}" -
 }
 
 # Names of the MCP servers codex would start, one per line, each followed by a
@@ -277,7 +336,8 @@ run_antigravity() {
         flags+=(--sandbox)
         [[ -n "${TMPDIR_REVIEW:-}" ]] && flags+=(--add-dir "$TMPDIR_REVIEW")
     fi
-    printf '%s' "$prompt" | agy "${flags[@]}"
+    [[ -z "${AGENT_EFFORT:-}" ]] || flags+=(--effort "$AGENT_EFFORT")
+    printf '%s' "$prompt" | run_limited agy "${flags[@]}"
 }
 
 # Run Copilot CLI with a prompt in non-interactive autonomous mode.
@@ -302,7 +362,7 @@ run_copilot() {
             mcp_flags+=(--disable-mcp-server "$name")
         done < <(jq -r '.mcpServers // {} | keys[]' "$config" 2>/dev/null)
     fi
-    copilot -p "$prompt" --autopilot --yolo "${mcp_flags[@]}"
+    run_limited copilot -p "$prompt" --autopilot --yolo "${mcp_flags[@]}"
 }
 
 # Run Kimi Code CLI with a prompt in non-interactive mode.
@@ -321,7 +381,7 @@ run_copilot() {
 #   $1: prompt text
 run_kimi() {
     local prompt="$1"
-    kimi -p "$prompt"
+    run_limited kimi -p "$prompt"
 }
 
 # Map an agent name to its CLI command (most agents share the name, but
@@ -372,27 +432,42 @@ _restore_blocking_io() {
         }' || true   # no 2>/dev/null: perl would then fix /dev/null, not our stderr
 }
 
+_timeout_message() {
+    echo "$1 was stopped at the $(agent_timeout_minutes)-minute limit (REVIEW_LOOP_AGENT_TIMEOUT)"
+}
+
 # Mirrors the agent's combined output to AGENT_LOG when set. Without it an agent
 # that dies leaves only an exit code and whatever is still in scrollback.
+# With RUN_STEPS_FILE also set, appends one tab-separated line per call to it:
+# step (the log's name), agent, effort, seconds, exit code.
 run_agent() {
     local agent="$1" prompt="$2" tools="${3:-}"
-    local rc=0
+    local rc=0 started step
 
     if [[ -z "${AGENT_LOG:-}" ]]; then
-        _dispatch_agent "$agent" "$prompt" "$tools"
-        return $?
+        _dispatch_agent "$agent" "$prompt" "$tools" || rc=$?
+        [[ $rc -ne 124 ]] || _timeout_message "$agent"
+        return "$rc"
     fi
 
     mkdir -p "$(dirname "$AGENT_LOG")"
-    printf '=== %s  agent=%s  tools=%s ===\n' \
-        "$(date '+%Y-%m-%d %H:%M:%S')" "$agent" "${tools:-default}" >> "$AGENT_LOG"
+    printf '=== %s  agent=%s  effort=%s  tools=%s ===\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S')" "$agent" "${AGENT_EFFORT:-default}" "${tools:-default}" >> "$AGENT_LOG"
+    started=$(date +%s)
 
     # PIPESTATUS, not the pipeline's status: tee succeeds even when the agent
     # does not, and the caller's `|| local_exit=$?` has to see the agent's code.
     _dispatch_agent "$agent" "$prompt" "$tools" 2>&1 | tee -a "$AGENT_LOG"
     rc=${PIPESTATUS[0]}
 
+    [[ $rc -ne 124 ]] || _timeout_message "$agent" | tee -a "$AGENT_LOG"
+
     printf '=== exit=%s ===\n\n' "$rc" >> "$AGENT_LOG"
+    if [[ -n "${RUN_STEPS_FILE:-}" ]]; then
+        step=$(basename "$AGENT_LOG" .log)
+        printf '%s\t%s\t%s\t%s\t%s\n' "${step%."$agent"}" "$agent" \
+            "${AGENT_EFFORT:-default}" "$(( $(date +%s) - started ))" "$rc" >> "$RUN_STEPS_FILE"
+    fi
     return "$rc"
 }
 
@@ -619,6 +694,39 @@ prune_run_logs() {
         rm -rf "$d"
     done
     printf '%s\n' "${#old[@]}"
+}
+
+# ---- run metrics ----------------------------------------------------------
+
+# Append one JSON line describing a finished run to $1.  Kept outside the
+# pruned run directories, so prompt and effort changes can be compared over
+# weeks; `prompts` is a hash of the prompt files, which tells the runs before a
+# prompt edit from the runs after it.  Skipped without jq.
+#   $1: metrics file
+#   $2: file of run_agent step lines (see RUN_STEPS_FILE)
+#   $3: file of "<iteration><tab><get_review_issue_counts output>" lines
+#   $4: JSON object with the run's own fields (status, cycles, sizes, agents)
+append_run_metrics() {
+    local file="$1" steps="$2" findings="$3" fields="$4" line
+    command -v jq >/dev/null 2>&1 || return 0
+    line=$(jq -nc --rawfile steps "$steps" --rawfile findings "$findings" \
+        --argjson fields "$fields" --arg ts "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" '
+        def rows: split("\n") | map(select(. != "") | split("\t"));
+        {ts: $ts} + $fields + {
+            steps: ($steps | rows | map({step: .[0], agent: .[1], effort: .[2],
+                seconds: (.[3] | tonumber), exit: (.[4] | tonumber)})),
+            findings: ($findings | rows | map({iteration: (.[0] | tonumber)} + (.[1]
+                | capture("High: (?<high>[0-9?]+), Medium: (?<medium>[0-9?]+), Low: (?<low>[0-9?]+)")
+                | map_values((tonumber? // null)))))
+        }' 2>/dev/null) || return 0
+    printf '%s\n' "${line%$'\r'}" >> "$file" 2>/dev/null || return 0   # jq on Windows ends lines with CRLF
+}
+
+# Print how many lines differ between two git trees, or "null" if either is
+# missing.  Binary files count as no lines.
+changed_lines_between() {
+    [[ -n "$1" && -n "$2" ]] || { echo null; return 0; }
+    git diff --numstat "$1" "$2" 2>/dev/null | awk '{ n += $1 + $2 } END { print n + 0 }'
 }
 
 # ---- elapsed time --------------------------------------------------------

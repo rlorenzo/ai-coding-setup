@@ -9,7 +9,8 @@
 #   3. Reviewer agent reviews staged changes -> agent-code-review.md
 #   4. If issues found: editor responds, stages fixes, reviewer re-reviews
 #   5. Loop until clean or max iterations reached
-#   6. Claude writes a narrative summary to agent-review-summary.md
+#   6. Editor agent writes a narrative summary to agent-review-summary.md,
+#      unless the loop changed nothing
 #
 # Agent roles are configurable via ~/.ai-coding-setup.conf and CLI flags.
 # ---------------------------------------------------------------------------
@@ -33,6 +34,13 @@ report_unexpected_exits
 EDITOR_AGENT="claude"
 REVIEWER_AGENT="codex"
 load_config
+
+# Reasoning effort per editor step; empty means the CLI's own default. Fixing
+# findings is the judgment-heavy step, so it keeps that default. The reviewer
+# always does.
+REFINEMENT_EFFORT="${REVIEW_LOOP_REFINEMENT_EFFORT-medium}"
+RESPONSE_EFFORT="${REVIEW_LOOP_RESPONSE_EFFORT-}"
+SUMMARY_EFFORT="${REVIEW_LOOP_SUMMARY_EFFORT-low}"
 
 MAX_ITERATIONS=5
 SKIP_REFINEMENT=false
@@ -263,9 +271,40 @@ setup_temp "code-review-loop"
 # shellcheck disable=SC2329  # the trap below invokes it; shellcheck stops
 # tracing trap handlers once they sit inside the brace group.
 cleanup_run() {
+    record_run || true
     cleanup_temp
     review_gate_lock_release
 }
+
+# One line per run in runs.jsonl, written from the EXIT trap so a run that
+# aborts is counted too. RUN_STATUS stays "aborted" until the loop gets
+# somewhere better.
+RUN_STATUS="aborted"
+RUN_STEPS_FILE="$TMPDIR_REVIEW/steps.tsv"
+RUN_FINDINGS_FILE="$TMPDIR_REVIEW/findings.tsv"
+: > "$RUN_STEPS_FILE"
+: > "$RUN_FINDINGS_FILE"
+iteration=0
+start_tree="" refined_tree="" scope_files=0 scope_lines=0
+
+# shellcheck disable=SC2329  # called from cleanup_run
+record_run() {
+    [[ -n "${RUN_LOG_ROOT:-}" && -s "$RUN_STEPS_FILE" ]] || return 0
+    command -v jq >/dev/null 2>&1 || return 0
+    local prompts refinement_lines=null fields
+    prompts=$(cat "${_required_prompts[@]}" | git hash-object --stdin) || return 0
+    [[ "$SKIP_REFINEMENT" == true ]] || refinement_lines=$(changed_lines_between "$start_tree" "$refined_tree")
+    fields=$(jq -nc --arg project "$(basename "$PROJECT_ROOT")" --arg status "$RUN_STATUS" \
+        --arg editor "$EDITOR_AGENT" --arg reviewer "$REVIEWER_AGENT" --arg prompts "${prompts:0:12}" \
+        --argjson seconds "$(( $(date +%s) - start_time ))" --argjson cycles "$iteration" \
+        --argjson files "$scope_files" --argjson lines "$scope_lines" \
+        --argjson refinement_lines "$refinement_lines" \
+        '{project: $project, status: $status, editor: $editor, reviewer: $reviewer,
+          prompts: $prompts, seconds: $seconds, cycles: $cycles, scope_files: $files,
+          scope_lines: $lines, refinement_lines: $refinement_lines}') || return 0
+    append_run_metrics "$RUN_LOG_ROOT/runs.jsonl" "$RUN_STEPS_FILE" "$RUN_FINDINGS_FILE" "$fields"
+}
+
 trap cleanup_run EXIT
 
 # The reviewer has no shell (see REVIEWER_TOOLS above), so it cannot run a git
@@ -344,6 +383,10 @@ final_diff_file="$TMPDIR_REVIEW/review-final-diff.patch"
 initial_diff=$(scope_diff --stat 2>&1) || true
 scope_diff > "$initial_diff_file" 2>&1 || true
 initial_added_files=$(scope_diff --name-only --diff-filter=A 2>/dev/null | sort) || true
+read -r scope_files scope_lines < <(scope_diff --numstat 2>/dev/null \
+    | awk '{ f++; n += $1 + $2 } END { print f + 0, n + 0 }') || true
+# The index as a tree, to tell later whether the loop changed anything.
+start_tree=$(git write-tree 2>/dev/null) || start_tree=""
 
 # Baseline unstaged tracked files: only changes to files NOT in this list
 # should be staged during the loop (they come from the review agents).
@@ -376,13 +419,13 @@ if [[ "$SKIP_REFINEMENT" == false ]]; then
     write_step "1" "$EDITOR_AGENT: Code Refinement (four review angles, lint, tests)"
     write_status "This may take several minutes..." "$DIM"
 
-    refinement_prompt=$(read_prompt_file "$EDITOR_REFINEMENT_PROMPT")$SCOPE_NOTE
+    refinement_prompt=$(read_prompt_file "$EDITOR_REFINEMENT_PROMPT")$SCOPE_NOTE$(time_budget_note 15)
 
     pre_snapshot="$TMPDIR_REVIEW/pre-refinement.txt"
     snapshot_untracked > "$pre_snapshot"
 
     local_exit=0
-    AGENT_LOG="$RUN_LOG_DIR/1-refinement.$EDITOR_AGENT.log" \
+    AGENT_LOG="$RUN_LOG_DIR/1-refinement.$EDITOR_AGENT.log" AGENT_EFFORT="$REFINEMENT_EFFORT" \
         run_agent "$EDITOR_AGENT" "$refinement_prompt" "$REFINEMENT_TOOLS" || local_exit=$?
     cleanup_agent_artifacts "$EDITOR_AGENT" "$pre_snapshot" "editor"
 
@@ -404,11 +447,13 @@ fi
 # ---- Step 2: Stage changes ----------------------------------------------
 write_step "2" "Staging changed files"
 stage_review_changes
+refined_tree=$(git write-tree 2>/dev/null) || refined_tree=""
 staged_count=$(scope_diff --name-only | wc -l | tr -d '[:space:]')
 write_status "$staged_count files in review scope"
 
 if [[ "$staged_count" -eq 0 ]]; then
     write_status "No changes to review. Exiting." "$YELLOW"
+    RUN_STATUS="empty"
     exit 0
 fi
 
@@ -423,7 +468,7 @@ review_prompt=$(read_prompt_file "$REVIEWER_INITIAL_PROMPT")
 review_task="$review_prompt
 
 This is review iteration 1.
-IMPORTANT: You MUST always create the file agent-code-review.md with your findings, even if there are no issues. If clean, write the report with \"Verdict: good to go\" and zero issue counts.$REVIEWER_SCOPE_NOTE"
+The loop reads your report from agent-code-review.md and treats a missing file as a failed review, so write it even when you find nothing: zero counts and \"Verdict: good to go\".$REVIEWER_SCOPE_NOTE"
 
 pre_snapshot="$TMPDIR_REVIEW/pre-review-initial.txt"
 snapshot_untracked > "$pre_snapshot"
@@ -454,11 +499,12 @@ fi
 
 counts=$(get_review_issue_counts)
 write_status "Initial review: $counts"
+printf '1\t%s\n' "$counts" >> "$RUN_FINDINGS_FILE"
 iteration_log+=$'\n### Initial Review\n'
 iteration_log+="Issue counts: $counts"$'\n'
 
 # ---- Feedback loop -------------------------------------------------------
-iteration=0
+followup_failed=false
 while [[ $iteration -lt $MAX_ITERATIONS ]]; do
     if test_review_clean; then
         echo ""
@@ -481,13 +527,13 @@ while [[ $iteration -lt $MAX_ITERATIONS ]]; do
 
 CONTEXT: This is review cycle $iteration of $MAX_ITERATIONS in an automated feedback loop.
 The file agent-code-review.md contains the reviewer's findings.
-Read it, evaluate each finding, implement valid fixes, and respond inline per the instructions above."
+Read it, evaluate each finding, implement valid fixes, and respond inline per the instructions above.$(time_budget_note 10)"
 
     pre_snapshot="$TMPDIR_REVIEW/pre-editor-cycle-$iteration.txt"
     snapshot_untracked > "$pre_snapshot"
 
     local_exit=0
-    AGENT_LOG="$RUN_LOG_DIR/4.$iteration-response.$EDITOR_AGENT.log" \
+    AGENT_LOG="$RUN_LOG_DIR/4.$iteration-response.$EDITOR_AGENT.log" AGENT_EFFORT="$RESPONSE_EFFORT" \
         run_agent "$EDITOR_AGENT" "$context_prompt" "$EDITOR_TOOLS" || local_exit=$?
     cleanup_agent_artifacts "$EDITOR_AGENT" "$pre_snapshot" "editor"
 
@@ -512,7 +558,7 @@ Read it, evaluate each finding, implement valid fixes, and respond inline per th
     followup_task="$followup_prompt
 
 This is review iteration $((iteration + 1)).
-IMPORTANT: You MUST overwrite agent-code-review.md with your updated findings.$REVIEWER_SCOPE_NOTE"
+The loop reads your report from agent-code-review.md and stops if this run did not rewrite it, so overwrite it even if nothing has changed.$REVIEWER_SCOPE_NOTE"
 
     pre_snapshot="$TMPDIR_REVIEW/pre-review-cycle-$iteration.txt"
     snapshot_untracked > "$pre_snapshot"
@@ -536,17 +582,20 @@ IMPORTANT: You MUST overwrite agent-code-review.md with your updated findings.$R
 
     if [[ $local_exit -ne 0 ]]; then
         write_status "$REVIEWER_AGENT follow-up review failed (exit $local_exit), aborting review loop" "$YELLOW"
+        followup_failed=true
         break
     fi
 
     if [[ "$review_rewritten" == false ]]; then
         write_status "$REVIEWER_AGENT follow-up review exited 0 without rewriting the review file, aborting review loop" "$RED"
         write_status "Log: $RUN_LOG_DIR/6.$iteration-review.$REVIEWER_AGENT.log" "$RED"
+        followup_failed=true
         break
     fi
 
     counts=$(get_review_issue_counts)
     write_status "After cycle $iteration: $counts"
+    printf '%s\t%s\n' "$((iteration + 1))" "$counts" >> "$RUN_FINDINGS_FILE"
 
     iteration_log+=$'\n### Cycle '"$iteration"$'\n'
     iteration_log+="Issue counts: $counts"$'\n'
@@ -555,7 +604,7 @@ IMPORTANT: You MUST overwrite agent-code-review.md with your updated findings.$R
     fi
 done
 
-# ---- Final summary via Claude --------------------------------------------
+# ---- Final summary -------------------------------------------------------
 elapsed_display=$(format_elapsed "$start_time")
 
 is_clean=false
@@ -572,12 +621,22 @@ if [[ -f "$REVIEW_FILE" ]]; then
     final_review=$(<"$REVIEW_FILE")
 fi
 
-write_status "Full diffs saved to temp files for summary agent" "$DIM"
-
 if $is_clean; then
     final_status="CLEAN - all issues resolved"
+    RUN_STATUS="clean"
+elif $followup_failed; then
+    # RUN_STATUS stays "aborted".
+    final_status="ABORTED - the last follow-up review failed, so the latest fixes are not reviewed"
 else
     final_status="MAX ITERATIONS REACHED - some issues remain"
+    RUN_STATUS="needs-review"
+fi
+
+# With no fix cycle and an index identical to the one the loop started from,
+# there is nothing to summarize and an agent call would only say so.
+summary_needed=true
+if [[ $iteration -eq 0 && -n "$start_tree" && "$(git write-tree 2>/dev/null)" == "$start_tree" ]]; then
+    summary_needed=false
 fi
 
 # ---- review receipt ------------------------------------------------------
@@ -587,10 +646,12 @@ fi
 if $is_clean; then receipt_verdict="clean"; else receipt_verdict="needs-review"; fi
 write_review_receipt "$receipt_verdict" "$iteration" "$EDITOR_AGENT" "$REVIEWER_AGENT"
 
-write_step "Final" "$EDITOR_AGENT: Writing improvement summary"
 # Clear any summary left by a previous run so the post-run existence check
 # below reflects this run, not a stale artifact
 rm -f "$SUMMARY_FILE" 2>/dev/null || true
+
+if $summary_needed; then
+write_step "Final" "$EDITOR_AGENT: Writing improvement summary"
 
 summary_prompt="Write a narrative summary of code improvements to the file agent-review-summary.md in the project root.
 
@@ -633,7 +694,7 @@ Write agent-review-summary.md with this structure:
 Be concise and focus on the substance of review-driven improvements, not the original feature work or process details."
 
 local_exit=0
-AGENT_LOG="$RUN_LOG_DIR/final-summary.$EDITOR_AGENT.log" \
+AGENT_LOG="$RUN_LOG_DIR/final-summary.$EDITOR_AGENT.log" AGENT_EFFORT="$SUMMARY_EFFORT" \
     run_agent "$EDITOR_AGENT" "$summary_prompt" "Read,Write,Grep,Glob" || local_exit=$?
 
 if [[ $local_exit -ne 0 ]]; then
@@ -642,6 +703,7 @@ fi
 if [[ ! -f "$SUMMARY_FILE" ]]; then
     write_status "No summary file created; $EDITOR_AGENT may have failed" "$YELLOW"
 fi
+fi # summary_needed (body unindented: the prompt above is one long string)
 
 # ---- Cleanup intermediate files -----------------------------------------
 # Only remove the review file when truly clean with zero issues at all severities
@@ -671,6 +733,8 @@ echo ""
 [[ -f "$REVIEW_FILE" ]] && echo -e " Review   : agent-code-review.md"
 if [[ -f "$SUMMARY_FILE" ]]; then
     echo -e " Summary  : agent-review-summary.md"
+elif ! $summary_needed; then
+    echo " Summary  : none (the loop changed nothing)"
 else
     echo -e " Summary  : ${YELLOW}not created${NC}"
 fi
@@ -686,6 +750,7 @@ if [[ -n "$STASH_REF" ]]; then
     fi
 fi
 echo -e " Logs     : $RUN_LOG_DIR"
+echo -e " Metrics  : $RUN_LOG_ROOT/runs.jsonl"
 echo ""
 echo -e "${CYAN}Waiting for manual review.${NC}"
 

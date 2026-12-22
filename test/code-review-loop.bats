@@ -419,3 +419,80 @@ STUB
     refute_output --partial "without rewriting the review file"
     assert_output --partial "After cycle 1"
 }
+
+# =========================================================================
+# Summary step, per-step effort, and run metrics
+# =========================================================================
+
+# Prints a field of the last runs.jsonl line, without jq's CRLF on Windows.
+last_run() { # last_run <jq filter>
+    tail -n 1 "$CODE_REVIEW_LOOP_LOG_DIR/runs.jsonl" | jq -rc "$1" | tr -d '\r'
+}
+
+@test "a run that changes nothing skips the summary agent" {
+    init_staged_repo repo
+    write_stub_agent
+    use_checkout_prompts
+    # Left over from an earlier run; it must not pass for this one's.
+    echo stale > agent-review-summary.md
+
+    run "$BIN" -m 1 -e claude -r claude
+    assert_success
+    assert_output --partial "none (the loop changed nothing)"
+    [ ! -f agent-review-summary.md ]
+    [ -z "$(find "$CODE_REVIEW_LOOP_LOG_DIR" -name 'final-summary.*' -print -quit)" ]
+    [ "$(last_run '[.status, .cycles, .refinement_lines, .scope_files, .scope_lines]')" = '["clean",0,0,1,2]' ]
+}
+
+@test "a run whose refinement changed the code still gets a summary" {
+    init_staged_repo repo
+    write_stub_agent 'echo fixed >> f'
+    use_checkout_prompts
+
+    run "$BIN" -m 1 -e claude -r claude
+    assert_success
+    refute_output --partial "the loop changed nothing"
+    [ -n "$(find "$CODE_REVIEW_LOOP_LOG_DIR" -name 'final-summary.*' -print -quit)" ]
+    [ "$(last_run .refinement_lines)" -gt 0 ]
+}
+
+@test "each step runs at its own effort, and the reviewer at its default" {
+    init_staged_repo repo
+    write_stub_agent 'echo fixed >> f'
+    use_checkout_prompts
+
+    REVIEW_LOOP_SUMMARY_EFFORT=high run "$BIN" -m 1 -e claude -r claude
+    assert_success
+    [ "$(last_run '.steps | map(.step + "=" + .effort) | join(" ")')" \
+        = "1-refinement=medium 3-review-initial=default final-summary=high" ]
+}
+
+@test "a failed follow-up review is reported and recorded as aborted" {
+    init_staged_repo repo
+    write_counting_stub_agent 3
+    use_checkout_prompts
+
+    run "$BIN" -s -m 5 -e claude -r claude
+    [ "$(last_run '[.status, .cycles, .refinement_lines]')" = '["aborted",1,null]' ]
+    [ "$(last_run '.findings | map(.high)')" = '[1]' ]
+}
+
+@test "a run that hits the cycle cap is recorded with every review's findings" {
+    init_staged_repo repo
+    write_counting_stub_agent
+    use_checkout_prompts
+
+    run "$BIN" -s -m 1 -e claude -r claude
+    [ "$(last_run '[.status, .cycles]')" = '["needs-review",1]' ]
+    [ "$(last_run '.findings | map(.iteration)')" = '[1,2]' ]
+}
+
+@test "a reviewer that writes no report leaves an aborted run in the metrics" {
+    init_staged_repo repo
+    write_counting_stub_agent 1
+    use_checkout_prompts
+
+    run "$BIN" -s -m 1 -e claude -r claude
+    assert_failure
+    [ "$(last_run .status)" = "aborted" ]
+}
