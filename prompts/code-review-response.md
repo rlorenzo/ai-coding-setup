@@ -20,6 +20,8 @@ You are a senior software engineer evaluating the code review feedback in `agent
 
 When in doubt about the size of a change, be conservative and respond instead of implementing.
 
+Check each fix with the narrowest test, build, or lint command that exercises it, and add a test where the finding was a bug a test could have caught. Leave the full suite, and UI or end-to-end suites the fix doesn't reach, to CI: another review cycle may change this code again. Say in your response what you ran.
+
 Do not stage, commit, or push. Leave every fix in the working tree: the review loop stages what it needs on its own, and the commit is the developer's call.
 
 ## Response Format

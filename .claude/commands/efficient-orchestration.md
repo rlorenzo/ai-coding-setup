@@ -47,7 +47,9 @@ Pin an explicit model on every spawn, preferring your harness's stable aliases (
 
 ## Vet results
 
-Reports are leads, not facts. Before acting on a high-impact finding, opening a PR, or claiming done: reopen key cited files, confirm line refs and failures, review the final diff, and resolve subagent disagreements yourself. For non-trivial completed work, spawn a fresh-context verifier on your tier that only tries to refute the claim (rerun the tests, drive the affected flow, probe edge cases) and never fixes anything; independent refutation beats self-review.
+Reports are leads, not facts. Before acting on a high-impact finding, open the lines it cites. Before claiming done, review the final diff and settle any disagreement between subagents yourself.
+
+Where a test, build, or type-check exercises the change, its output is the verification; don't pay for a second opinion on it. A fresh-context verifier on your tier is worth its cost when being wrong is expensive and no such check covers the claim: security or data-loss risk, behavior no test reaches, or slices from several workers that interact. Ask it to refute the claim (drive the affected flow, probe edge cases) and to report without fixing.
 
 **A subagent can finish without reporting.** Going idle is not the same as returning findings: an agent may signal it is done and hand back nothing. Treat a silent completion as one failure, not as an empty result: ask for the report once, naming the format you expected and telling it to state which objectives it did *not* finish rather than padding. If the second attempt is also silent, take the work back rather than spawning a replacement; a task cheap enough to delegate is usually cheap enough to run inline, and you have already spent the delegation's wall-clock twice. Never treat silence as "nothing found"; that reads as a clean result when nothing was actually checked.
 

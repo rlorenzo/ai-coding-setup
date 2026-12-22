@@ -59,6 +59,7 @@ BIN="$PROJECT_ROOT/bin/plan-review-loop"
         'printf "#!/usr/bin/env bash\necho CLOBBERED\n" > "$SELF_EDIT_TARGET"' \
         'echo NO_FURTHER_FEEDBACK > feedback-plan.md' > stub/claude
     chmod +x stub/claude
+    # shellcheck disable=SC2030,SC2031  # each test sets its own PATH on purpose
     PATH="$PWD/stub:$PATH"
 
     run "$SELF_EDIT_TARGET" -m 1 -e claude -r claude PLAN-x.md
@@ -66,4 +67,40 @@ BIN="$PROJECT_ROOT/bin/plan-review-loop"
     grep -q CLOBBERED "$SELF_EDIT_TARGET"
     assert_success
     assert_output --partial "Plan Review Loop Complete"
+}
+
+# Runs the loop on a throwaway plan with a stub agent; $1 is the stub's body,
+# with the call number in $n.
+run_plan_loop() { # run_plan_loop <stub body>
+    export STUB_CALLS="$BATS_TEST_TMPDIR/calls"
+    mkdir -p "$BATS_TEST_TMPDIR/repo/stub" && cd "$BATS_TEST_TMPDIR/repo" || return 1
+    git init -q
+    echo "# Plan" > PLAN-x.md
+    # shellcheck disable=SC2016  # expanded inside the stub
+    printf '%s\n' '#!/usr/bin/env bash' 'cat >/dev/null' 'echo x >> "$STUB_CALLS"' \
+        'n=$(grep -c x "$STUB_CALLS")' "$1" > stub/claude
+    chmod +x stub/claude
+    # shellcheck disable=SC2030,SC2031  # each test sets its own PATH on purpose
+    PATH="$PWD/stub:$PATH" AI_CODING_SETUP_PROMPTS_DIR="$PROJECT_ROOT/prompts" \
+        run "$BIN" -m 1 -e claude -r claude PLAN-x.md
+}
+
+@test "a plan that passes unchanged skips the summary agent" {
+    run_plan_loop 'echo NO_FURTHER_FEEDBACK > feedback-plan.md'
+    assert_success
+    assert_output --partial "none (the plan was not changed)"
+    [ "$(grep -c x "$STUB_CALLS")" -eq 1 ]
+}
+
+@test "a plan the loop improved still gets a summary" {
+    # shellcheck disable=SC2016  # expanded inside the stub
+    run_plan_loop 'case $n in
+        1) echo "[C1] gap" > feedback-plan.md ;;
+        2) echo more >> PLAN-x.md; echo done > feedback-plan.md ;;
+        3) echo NO_FURTHER_FEEDBACK > feedback-plan.md ;;
+        4) echo summary > plan-review-summary.md ;;
+    esac'
+    assert_success
+    refute_output --partial "the plan was not changed"
+    [ -f plan-review-summary.md ]
 }

@@ -27,23 +27,21 @@ Prioritize what materially improves security, reliability, data integrity, and p
 - **Medium:** likely bugs, race conditions, significant performance or maintainability problems.
 - **Low:** clarity, naming, minor cleanup. A Low finding is a blocker only when it violates an explicit project rule (lint configuration or a documented convention); otherwise it never blocks the verdict.
 
-Review until no High or Medium issues and no Low blockers remain, then record the verdict in the Summary.
-
 ## What to Check
 
 - **Security:** map each finding to OWASP Top Ten (A01 Broken Access Control, A02 Cryptographic Failures, A03 Injection, etc.), plus OWASP API Top 10 for HTTP APIs. Provide actionable mitigations.
 - **Clean code:** small focused functions, clear names, obvious control flow. Suggest local refactors near changed lines, with minimal viable patches as examples when safe.
 - **Dead code, DRY, YAGNI:** unused variables, functions, imports, or classes; repeated logic worth abstracting; abstractions or parameters that add complexity without current value.
 
-## Verify Before Reporting
+## Reporting Bar
 
-Before writing the report, re-check each High and Medium candidate against the code and drop it if any of these hold:
+Report a finding as High or Medium when all of these hold:
 
-- You cannot name a concrete input, state, or call sequence that produces the wrong result, crash, or exposure.
-- The code you would cite already handles the case (a guard, validation, or caller you have not read yet: read it before keeping the finding).
-- The problem sits in unchanged code the diff does not touch or make worse.
+- You can name a concrete input, state, or call sequence that produces the wrong result, crash, or exposure.
+- The code doesn't already handle the case. That means you have read the guard, validation, or caller that would.
+- The diff introduces the problem or makes it worse.
 
-Demote a finding you still believe but cannot demonstrate to Low rather than keeping it at High or Medium. Fewer, provable findings beat a long speculative list.
+Report a problem you believe but cannot demonstrate as Low. The editor acts on every High and Medium, so a speculative one costs a fix cycle.
 
 ## Output Format
 

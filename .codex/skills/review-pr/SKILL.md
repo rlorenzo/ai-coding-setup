@@ -7,7 +7,7 @@ description: "Process unresolved review comments on a GitHub PR, fix valid issue
 
 ## Constraints
 
-ALL shell operations: `gh api` with `--jq`/`--paginate` and bash only. No Python/Node/script files. No `curl` for GitHub API. Polling loops must be inline bash `while`/`sleep`.
+Talk to GitHub through `gh` (`gh api` with `--jq`/`--paginate`), not `curl`: it already carries the user's login and handles pagination. Keep helper logic, including polling loops, in inline bash, so no script files end up in the PR's working tree.
 
 Keep going between iterations. Don't end a turn with a progress summary that announces the next step, an offer to continue, or a list of questions that block nothing. Stop only on success, at iteration 5, on a poll timeout, or when only the user can unblock you (an unknown bot trigger, no review bot configured). If the poll runs in the background, wait for it and act on its result.
 

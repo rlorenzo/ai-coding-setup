@@ -126,7 +126,7 @@ Review bots count as required reviewers: every bot that has reviewed the PR must
 
 ### /code-refinement
 
-Review staged files against four quality angles (simplification, reuse, efficiency, altitude), apply the fixes, fix linting issues, and check test coverage. On large diffs, fans the angles out to parallel mid-tier subagents when the agent has a subagent tool. The reuse angle searches shared and nearby modules before concluding nothing existing fits, and each reuse finding names the existing alternative and its path.
+Review staged files against four quality angles (simplification, reuse, efficiency, altitude), apply the fixes, fix linting issues, and fill test gaps. It runs only the tests that exercise the change and leaves the full suite to CI. One agent covers all four angles by default; it may split a diff that spans several areas of the codebase across mid-tier subagents, by area. The reuse angle searches shared and nearby modules before concluding nothing existing fits, and each reuse finding names the existing alternative and its path.
 
 **Usage:**
 
@@ -164,7 +164,7 @@ Audit dependency updates for supply-chain risk before they land: publish-age gat
 
 Run a task with your current model as the orchestrator and reviewer while cheaper, faster subagents do the token-heavy research, coding, and testing. It matches model tier to task difficulty (your own tier for complex work, a mid tier for low/medium, the cheapest tier for mechanical), keeps the orchestrator's own reading and searching lean, runs delegation in bounded waves to respect your usage caps, and for long unattended runs auto-pauses and resumes across usage windows. No model names are hardcoded beyond a Claude example ladder: each harness orders its own available models by cost and capability, and everything else is written relative to whatever tier you are on. Agents without a native subagent tool (Codex, Copilot) delegate by spawning their own CLI non-interactively with an explicit model.
 
-The skill also pins the model explicitly on every spawn (since Claude Code v2.1.198 the built-in Explore/Plan/general-purpose subagents inherit the main-session model, so an un-pinned background search bills at your tier), prefers model aliases over pinned IDs, drops reasoning effort for cheap-tier recon (and treats lower effort on your own tier as an alternative to a cheaper tier for bounded coding slices), gives each handoff an advisory time budget backed by a hard timeout, distinguishes what delegation buys on API vs. subscription billing (per-token savings vs. quota-bucket arbitrage), and closes non-trivial work with a fresh-context verifier that only refutes, never fixes.
+The skill also pins the model explicitly on every spawn (since Claude Code v2.1.198 the built-in Explore/Plan/general-purpose subagents inherit the main-session model, so an un-pinned background search bills at your tier), prefers model aliases over pinned IDs, drops reasoning effort for cheap-tier recon (and treats lower effort on your own tier as an alternative to a cheaper tier for bounded coding slices), gives each handoff an advisory time budget backed by a hard timeout, distinguishes what delegation buys on API vs. subscription billing (per-token savings vs. quota-bucket arbitrage), and calls in a fresh-context verifier, which refutes and never fixes, when being wrong is expensive and no test covers the claim.
 
 **Usage:**
 
@@ -239,11 +239,11 @@ Both scripts are installed onto your `PATH` by `./setup` and rely on the prompts
 
 Runs a full review cycle over your **staged changes**:
 
-1. **Refinement**: editor agent runs the `code-refinement` prompt (four review angles, lint, test coverage). Skip with `-s`.
+1. **Refinement**: editor agent runs the `code-refinement` prompt (four review angles, lint, tests for the changed code). Skip with `-s`.
 2. **Stage**: any fixes from refinement are staged.
 3. **Initial review**: reviewer agent writes findings to `agent-code-review.md`.
 4. **Fix → re-review loop**: editor responds to findings, reviewer re-reviews, repeat until clean or max iterations.
-5. **Summary**: editor writes a narrative summary to `agent-review-summary.md`.
+5. **Summary**: editor writes a narrative summary to `agent-review-summary.md`. Skipped when the loop changed nothing.
 
 A pre-review snapshot of your staged work is saved to the git stash so you can restore the original if the loop mangles something. Files in the review scope that also have unstaged changes are rejected up front, so fully stage or unstage before running.
 
@@ -282,13 +282,27 @@ Each records the agent, the tools it was allowed, its combined stdout and stderr
 
 Logs are kept for **one day** and older runs are pruned at startup. Retention is by age rather than by count because the loop tends to be run several times in a sitting, and what you come back for is today's failure. Override with `REVIEW_LOOP_LOG_DAYS`, or set `CODE_REVIEW_LOOP_LOG_DIR` to keep logs somewhere of your own, which opts out of pruning entirely.
 
+**Metrics outlive the logs.** Each run also appends one JSON line to `runs.jsonl` beside the run directories, and pruning never touches it. A line holds the project name, status, cycles, size of the change, lines refinement changed, seconds and effort per step, and finding counts per review. Its `prompts` field is a hash of the prompt files, so you can compare runs before and after a prompt edit:
+
+```bash
+jq -s 'group_by(.prompts)[] | {prompts: .[0].prompts, runs: length,
+    minutes: (map(.seconds) | add / length / 60), cycles: (map(.cycles) | add / length)}' \
+    ~/.cache/code-review-loop/runs.jsonl
+```
+
+It needs `jq`, and nothing in it leaves your machine.
+
+**Effort and time.** Refinement runs at medium effort and the summary at low; fixing findings and reviewing use each CLI's own default. The editor is told how long to aim for (15 minutes for refinement, 10 per fix cycle), and any agent call is stopped at 45 minutes. All of it can be changed with the [environment variables](#configuration) below. The stop covers everything the agent started, such as a hung test runner. Copilot and Kimi ignore the effort settings.
+
 ### plan-review-loop
 
 Iteratively improves a **plan document** through review feedback:
 
 1. **Initial review**: reviewer agent reads the plan, writes structured feedback to `feedback-plan.md`.
 2. **Improve → re-review loop**: editor revises the plan in place, reviewer re-reviews, repeat until the reviewer emits `NO_FURTHER_FEEDBACK` or max iterations.
-3. **Summary**: editor writes a narrative summary to `plan-review-summary.md`.
+3. **Summary**: editor writes a narrative summary to `plan-review-summary.md`. Skipped when the plan was not changed.
+
+Only Critical and Important items keep the loop going. A plan whose reviewer has nothing but suggestions passes, and the suggestions are not written down.
 
 **Usage:**
 
@@ -400,6 +414,10 @@ Environment variables:
 | --- | --- | --- |
 | `CODE_REVIEW_LOOP_LOG_DIR` | `~/.cache/code-review-loop/<timestamp>` | Where `code-review-loop` writes its run logs. Setting it also turns off log pruning, on the grounds that a directory you named is yours to manage. |
 | `REVIEW_LOOP_LOG_DAYS` | `1` | Delete run logs older than this many days. Only applies to the default location. |
+| `REVIEW_LOOP_REFINEMENT_EFFORT` | `medium` | Reasoning effort for the refinement step. Set it empty to use the CLI's default. |
+| `REVIEW_LOOP_RESPONSE_EFFORT` | unset | Reasoning effort for the steps that fix findings. Unset uses the CLI's default. |
+| `REVIEW_LOOP_SUMMARY_EFFORT` | `low` | Reasoning effort for the summary, in both loops. Set it empty to use the CLI's default. |
+| `REVIEW_LOOP_AGENT_TIMEOUT` | `45` | Minutes before one agent call is stopped, in both loops. `0` turns the limit off. |
 | `AI_CODING_SETUP_PROMPTS_DIR` | `~/.local/share/ai-coding-setup/prompts` | Where the loops read their prompts from. |
 | `REVIEW_GATE` | `block` | `review-gate` mode: `off`, `warn`, or `block`. Overrides the config file. |
 | `AI_REVIEW_GATE` | unset | `off` bypasses the gate for one invocation. Also carries the single-use nonce the gate issues. Read off the command string, as a `VAR=value` prefix or a PowerShell `$env:AI_REVIEW_GATE = "..."` statement, so it must sit on the same command as the commit. |

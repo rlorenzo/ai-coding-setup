@@ -784,6 +784,7 @@ stub_codex() { # records the argv of `codex exec`, then succeeds
     chmod +x "$TEST_TMPDIR/stub/agy"
     PATH="$TEST_TMPDIR/stub:$PATH"
 
+    mkdir "$TEST_TMPDIR/review"
     TMPDIR_REVIEW="$TEST_TMPDIR/review" AGENT_READ_ONLY=1 run run_antigravity "p"
     assert_success
     assert_output --partial -- "--add-dir $TEST_TMPDIR/review"
@@ -803,4 +804,163 @@ stub_codex() { # records the argv of `codex exec`, then succeeds
     AGENT_READ_ONLY=1 run run_claude "p" "Read"
     assert_success
     assert_output --partial -- "--disallowedTools Bash"
+}
+
+# =========================================================================
+# Effort, time limit, and run metrics
+# =========================================================================
+
+# Stubs <cli> on PATH so it prints its arguments, one line, and exits 0.
+stub_argv() { # stub_argv <cli>
+    mkdir -p "$TEST_TMPDIR/stub"
+    printf '#!/usr/bin/env bash\ncat >/dev/null\necho "$*"\n' > "$TEST_TMPDIR/stub/$1"
+    chmod +x "$TEST_TMPDIR/stub/$1"
+    PATH="$TEST_TMPDIR/stub:$PATH"
+}
+
+@test "AGENT_EFFORT reaches claude and antigravity as --effort, and only when set" {
+    source_lib
+    stub_argv claude
+    stub_argv agy
+
+    local agent
+    for agent in claude antigravity; do
+        run run_agent "$agent" "p" "Read"
+        assert_success
+        refute_output --partial -- "--effort"
+
+        AGENT_EFFORT=low run run_agent "$agent" "p" "Read"
+        assert_success
+        assert_output --partial -- "--effort low"
+    done
+}
+
+@test "AGENT_EFFORT reaches codex as a config override" {
+    source_lib
+    stub_codex
+    AGENT_EFFORT=low run run_agent codex "p" "Read"
+    assert_success
+    run cat "$BATS_TEST_TMPDIR/codex-argv"
+    assert_line 'model_reasoning_effort="low"'
+    # Still last, or codex stops reading the prompt from stdin.
+    assert_line --index "$(( ${#lines[@]} - 1 ))" "-"
+}
+
+@test "agent_timeout_minutes falls back to the default on a bad value" {
+    source_lib
+    run agent_timeout_minutes;                                  assert_output 45
+    REVIEW_LOOP_AGENT_TIMEOUT=0 run agent_timeout_minutes;      assert_output 0
+    REVIEW_LOOP_AGENT_TIMEOUT=20 run agent_timeout_minutes;     assert_output 20
+    REVIEW_LOOP_AGENT_TIMEOUT=soon run agent_timeout_minutes;   assert_output 45
+}
+
+# Shortens the limit to one second and the grace period to two.
+shorten_limit() {
+    _agent_limit_seconds() { echo 1; }
+    # shellcheck disable=SC2034  # read by the library
+    AGENT_KILL_GRACE=2
+}
+
+@test "a timed-out agent takes its children with it and releases the log pipe" {
+    source_lib
+    shorten_limit
+    # The child inherits stdout, as a test runner would, and outlives a CLI
+    # that is stopped on its own.
+    mkdir -p "$TEST_TMPDIR/stub"
+    printf '#!/usr/bin/env bash\nsleep 60 &\necho $! > "%s"\nwait\n' "$TEST_TMPDIR/child" > "$TEST_TMPDIR/stub/claude"
+    chmod +x "$TEST_TMPDIR/stub/claude"
+    PATH="$TEST_TMPDIR/stub:$PATH"
+
+    SECONDS=0
+    AGENT_LOG="$TEST_TMPDIR/step.log" run run_agent claude "p" "Read"
+    [ "$status" -eq 124 ]
+    [ "$SECONDS" -lt 30 ]
+    run kill -0 "$(cat "$TEST_TMPDIR/child")"
+    assert_failure
+}
+
+@test "a child that ignores TERM is killed after the grace period" {
+    source_lib
+    shorten_limit
+    # shellcheck disable=SC2016  # expanded by the inner shell
+    run run_limited bash -c 'bash -c "trap \"\" TERM; while :; do sleep 1; done" & echo $! > "$0"; wait' "$TEST_TMPDIR/child"
+    [ "$status" -eq 124 ]
+    run kill -0 "$(cat "$TEST_TMPDIR/child")"
+    assert_failure
+}
+
+@test "run_limited cleans up after a watcher stopped mid-setup" {
+    source_lib
+    # shellcheck disable=SC2329  # called by the library
+    _watch_agent() { : > "$3.watch"; sleep 2; }
+    mkdir "$TEST_TMPDIR/review"
+    TMPDIR_REVIEW="$TEST_TMPDIR/review" run run_limited sleep 1
+    assert_success
+    run ls -A "$TEST_TMPDIR/review"
+    assert_output ""
+}
+
+@test "run_limited passes stdin and the exit status through" {
+    source_lib
+    piped() { printf hello | run_limited bash -c 'cat; exit 3'; }
+    run piped
+    [ "$status" -eq 3 ]
+    assert_output "hello"
+
+    REVIEW_LOOP_AGENT_TIMEOUT=0 run piped
+    [ "$status" -eq 3 ]
+    assert_output "hello"
+}
+
+@test "time_budget_note states the hard stop, unless it is off" {
+    source_lib
+    run time_budget_note 15
+    assert_output --partial "within about 15 minutes"
+    assert_output --partial "stopped at 45 minutes"
+
+    REVIEW_LOOP_AGENT_TIMEOUT=0 run time_budget_note 15
+    assert_output --partial "within about 15 minutes"
+    refute_output --partial "stopped at"
+
+    # Never aims past the limit.
+    REVIEW_LOOP_AGENT_TIMEOUT=5 run time_budget_note 15
+    assert_output --partial "within about 5 minutes"
+}
+
+@test "run_agent says so when an agent was stopped at the limit, logged or not" {
+    source_lib
+    stub_agent 124 "partial work"
+    run run_agent claude "p" "Read"
+    [ "$status" -eq 124 ]
+    assert_output --partial "claude was stopped at the 45-minute limit"
+
+    AGENT_LOG="$TEST_TMPDIR/step.log" run run_agent claude "p" "Read"
+    [ "$status" -eq 124 ]
+    grep -q "claude was stopped at the 45-minute limit" "$TEST_TMPDIR/step.log"
+}
+
+@test "run_agent records each step's agent, effort, and exit code" {
+    source_lib
+    stub_agent 1 "partial work"
+    RUN_STEPS_FILE="$TEST_TMPDIR/steps.tsv"
+    AGENT_LOG="$TEST_TMPDIR/4.1-response.claude.log" AGENT_EFFORT=medium \
+        run run_agent claude "p" "Read"
+    [ "$status" -eq 1 ]
+    run cat "$RUN_STEPS_FILE"
+    assert_output --regexp $'^4\\.1-response\tclaude\tmedium\t[0-9]+\t1$'
+}
+
+@test "append_run_metrics writes one parseable line per run" {
+    source_lib
+    command -v jq >/dev/null || skip "needs jq"
+    printf '3-review-initial\tclaude\tdefault\t90\t0\n' > "$TEST_TMPDIR/steps"
+    printf '1\tHigh: 1, Medium: ?, Low: 2\n' > "$TEST_TMPDIR/findings"
+    append_run_metrics "$TEST_TMPDIR/runs.jsonl" "$TEST_TMPDIR/steps" "$TEST_TMPDIR/findings" '{"status":"clean"}'
+    append_run_metrics "$TEST_TMPDIR/runs.jsonl" "$TEST_TMPDIR/steps" /dev/null '{"status":"aborted"}'
+
+    run jq -rs 'map(.status) | join(",")' "$TEST_TMPDIR/runs.jsonl"
+    assert_output --partial "clean,aborted"
+    run jq -c 'select(.status == "clean") | [.steps[0].seconds, .findings[0].high, .findings[0].medium, .findings[0].low]' \
+        "$TEST_TMPDIR/runs.jsonl"
+    assert_output --partial "[90,1,null,2]"
 }
