@@ -12,15 +12,13 @@ a bug hunt: correctness review is `code-review`'s job.
 Run `git diff --staged` to get the changes under review. That diff is the
 scope for every angle below.
 
-Fan out only when the diff is large (roughly 300+ changed lines per
-`git diff --staged --shortstat`) and you have a subagent tool (Claude Code's
-Agent tool, or your CLI's equivalent). Then launch one agent per angle, all in
-a single message so they run concurrently, each on a mid-tier model (Claude:
-`sonnet`) rather than inheriting yours, and give each the staged diff plus its
-angle. Tell each agent it is read-only: it reports findings, it does not edit.
-Otherwise work through all four angles yourself in one pass: on a small diff,
-four agents each rebuilding context cost more than one reviewer. Do not skip
-an angle either way.
+Cover all four angles. One pass by you is the default, because every subagent
+has to rebuild the context you already have. Subagents (Claude Code's Agent
+tool, or your CLI's equivalent) are worth that cost when the diff spans areas
+that each need a lot of separate reading, more than you can hold well at once.
+Split the work by area of the codebase, give each agent the diff for its area
+and all four angles, run them on a mid-tier model (Claude: `sonnet`), and tell
+them to report findings without editing, so that fixes don't collide.
 
 Each finding needs a file, a line, a one-line summary, and the concrete cost:
 what is duplicated, wasted, or harder to maintain.
@@ -69,21 +67,23 @@ be a false positive; note the skip rather than arguing with it.
 
 ## Phase 3: lint and tests
 
-Run the project's linting command and fix all reported errors and warnings.
-Discover the command from package scripts, a Makefile, CI config, or
-pre-commit config; if the project has no linter, note that and move on. Avoid
-using lint-suppression comments (e.g. eslint-disable, noqa, @ts-ignore) to make
-the lint pass unless absolutely necessary, and only with a clear justification
-in the code.
+Run the project's linter and fix what it reports on the code this change
+touches. Discover the command from package scripts, a Makefile, CI config, or
+pre-commit config; if the project has no linter, note that and move on. Use a
+lint-suppression comment (e.g. eslint-disable, noqa, @ts-ignore) only when the
+rule is wrong for that line, and justify it in the code.
 
-Review tests and code coverage: check whether existing tests adequately cover
-the new or modified code, add tests for any gaps you find, and update any
-existing tests that must change to handle the new behavior correctly. When
-finished, ensure everything is ready for a high-quality code review.
+Add tests for new or modified behavior that has none, and update tests the
+change makes wrong. Then run only the tests that exercise the code in the diff
+or your fixes. Leave the full suite, and UI or end-to-end suites the change
+doesn't reach, to CI: the code will change again during review, so a full run
+here is slow and soon out of date. If the project has no CI, say in the summary
+that the full suite still needs a run.
 
-Finish with a brief summary of what was fixed and what was skipped, or confirm
-the code was already clean. If you reviewed without the fan-out, say so, so
-whoever reads the summary isn't misled about what actually ran.
+You are done when each finding is fixed or skipped with a reason, and lint and
+those tests pass or you have reported why they don't. Finish with a brief
+summary: what was fixed, what was skipped, and which tests ran. If the code was
+already clean, say so.
 
 Do not stage, commit, or push. Leave every change in the working tree: the
 review loop stages what it needs on its own, and the commit is the developer's
