@@ -381,13 +381,14 @@ mcp_entry() {
 }
 
 # True when a configured entry is one setup writes: the package run through npx
-# (earlier versions) or its installed script run by node, from any MCP_HOME, with
-# nothing added. Call after parse_mcp_server.
+# (earlier versions) or its installed script run by node, with nothing added. A
+# script outside the current MCP_HOME does not count: its path cannot prove who
+# wrote the entry, so replacing it needs a yes. Call after parse_mcp_server.
 # Usage: is_mcp_setup_entry <tool>
 is_mcp_setup_entry() {
     local pkg="${_mcp_args[0]%@*}"
     mcp_entry "$1" "$_mcp_name" \
-        | jq -e --arg pkg "$pkg" '
+        | jq -e --arg pkg "$pkg" --arg dir "$(mcp_package_dir "$pkg@")" '
             (keys - ["type", "command", "args", "env", "other"] == [])
             and ((.env // {}) == {}) and (.other != true)
             and ([.command] + .args
@@ -395,7 +396,7 @@ is_mcp_setup_entry() {
                 | length == 2
                     and ((.[0] == "npx" and (.[1] | startswith($pkg + "@")))
                         or (.[0] == "node" and (.[1]
-                            | contains("/" + $pkg + "@") and contains("/node_modules/" + $pkg + "/")))))' &>/dev/null
+                            | startswith($dir) and contains("/node_modules/" + $pkg + "/")))))' &>/dev/null
 }
 
 # Add an MCP server using the tool's CLI.
@@ -565,7 +566,8 @@ configure_mcp() {
                 echo ""
                 # Not printed: its URL, args or env may hold a credential.
                 echo "  The $_mcp_name entry in $(mcp_config_file "$tool")"
-                echo "  has settings that setup did not write. Replacing it drops them."
+                echo "  is not one this setup recognizes as its own (custom settings, or installed"
+                echo "  under another MCP_HOME). Replacing it drops any settings of yours in it."
                 if prompt_yes_no "  Replace it with setup's own entry (${_mcp_args[*]})?" n; then
                     approved_mcp+=("$server_def")
                 fi

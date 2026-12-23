@@ -313,7 +313,7 @@ antigravity_allow() {
     run bash -c "source '$DEFS'; npm_aged_version() { echo 0.0.82; }
         configure_mcp antigravity Antigravity antigravity" <<< $'\n\n'
     assert_success
-    assert_output --partial 'has settings that setup did not write'
+    assert_output --partial 'is not one this setup recognizes as its own'
     refute_output --partial 's3cret'
     run diff "$config" "$TEST_TMPDIR/before.json"
     assert_success
@@ -334,7 +334,7 @@ antigravity_allow() {
 setup|{"command":"npx","args":["@playwright/mcp@latest"]}
 setup|{"command":"cmd","args":["/c","npx","@playwright/mcp@0.0.80"]}
 setup|{"type":"stdio","command":"node","args":["$script"],"env":{}}
-setup|{"command":"node","args":["/old/store/@playwright/mcp@0.0.80/node_modules/@playwright/mcp/cli.js"]}
+user|{"command":"node","args":["/old/store/@playwright/mcp@0.0.80/node_modules/@playwright/mcp/cli.js"]}
 user|{"command":"node","args":["$script","--headless"]}
 user|{"command":"node","args":["/opt/my-mcp/cli.js"]}
 user|{"command":"npx","args":["@playwright/mcp@0.0.80"],"env":{"A":"b"}}
