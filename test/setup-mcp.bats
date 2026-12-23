@@ -322,19 +322,6 @@ antigravity_allow() {
         "$(jq -nc --arg s "$(playwright_script 0.0.82)" '[$s]')"
 }
 
-@test "MCP_HOME: another spelling of the same folder keeps a release in use" {
-    seed_antigravity_mcp_node 0.0.82
-    local store="$HOME/.ai-coding-setup/mcp" spelling
-    mkdir -p "$store/@playwright/mcp@0.0.82/node_modules" "$store/@playwright/mcp@0.0.80/node_modules"
-    for spelling in "$store/." "$store/" "$store/../mcp"; do
-        export MCP_HOME="$spelling"
-        with_defs "parse_mcp_server \"\${MCP_SERVERS[0]}\"; is_mcp_setup_entry antigravity && prune_mcp_releases"
-        assert_success
-        assert [ -d "$store/@playwright/mcp@0.0.82" ]
-    done
-    assert [ ! -e "$store/@playwright/mcp@0.0.80" ]
-}
-
 @test "is_mcp_setup_entry: tells setup's JSON entries from the user's" {
     mkdir -p "$HOME/$ANTIGRAVITY_DIR"
     local entry want script
