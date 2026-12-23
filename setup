@@ -79,6 +79,8 @@ MCP_SERVERS=(
 # launched as `node <its bin script>`. Run through npx, every agent session keeps
 # an idle npx process (~75 MB) alive next to the real server.
 MCP_HOME="${MCP_HOME:-$HOME/.ai-coding-setup/mcp}"
+# Agents launch the script from any folder, so the path must be absolute.
+[[ "$MCP_HOME" == /* || "$MCP_HOME" == [A-Za-z]:* ]] || MCP_HOME="$PWD/$MCP_HOME"
 
 # Installed at the newest release past the age gate, for the same reason: its
 # installer writes hooks into ~/.codex.
@@ -96,15 +98,16 @@ print_error()   { echo -e "${RED}[ERROR]${NC} $1"; }
 print_warning() { echo -e "${YELLOW}[WARN]${NC} $1"; }
 print_info()    { echo -e "${BLUE}[INFO]${NC} $1"; }
 
+# Closed input is a no, whatever the default: only Enter accepts the default.
 prompt_yes_no() {
     local prompt="$1"
     local default="${2:-y}"
-    local yn
+    local yn=""
     if [[ "$default" == "y" ]]; then
-        read -rp "$(echo -e "${BOLD}${prompt}${NC} [Y/n]: ")" yn
+        read -rp "$(echo -e "${BOLD}${prompt}${NC} [Y/n]: ")" yn || [[ -n "$yn" ]] || return 1
         yn="${yn:-y}"
     else
-        read -rp "$(echo -e "${BOLD}${prompt}${NC} [y/N]: ")" yn
+        read -rp "$(echo -e "${BOLD}${prompt}${NC} [y/N]: ")" yn || [[ -n "$yn" ]] || return 1
         yn="${yn:-n}"
     fi
     [[ "$yn" =~ ^[Yy]$ ]]
@@ -185,6 +188,7 @@ display_permission_summary() {
     [[ ${#file_cmds[@]} -gt 0 ]] && echo -e "    ${BOLD}File (${#file_cmds[@]}):${NC} ${file_cmds[*]}"
     [[ ${#text_cmds[@]} -gt 0 ]] && echo -e "    ${BOLD}Text (${#text_cmds[@]}):${NC} ${text_cmds[*]}"
     [[ ${#sys_cmds[@]} -gt 0 ]]  && echo -e "    ${BOLD}System (${#sys_cmds[@]}):${NC} ${sys_cmds[*]}"
+    return 0   # an empty last group must not end setup under set -e
 }
 
 # Print the newest stable release of an npm package published at least
@@ -258,8 +262,10 @@ prune_mcp_releases() {
     local nm dir tool file in_use
     for nm in "$MCP_HOME"/*/node_modules "$MCP_HOME"/@*/*/node_modules; do
         [[ -d "$nm" ]] || continue
-        dir=$(mcp_package_dir "${nm#"$MCP_HOME"/}")
-        dir="${dir%/node_modules}/"
+        # Match on the release, not the full path: a config may spell the store
+        # another way ("mcp//", "mcp/.", a symlink), and a wrong miss deletes it.
+        dir="${nm%/node_modules}"
+        dir="/${dir#"$MCP_HOME"/}/"
         in_use=false
         for tool in claude codex copilot antigravity kimi; do
             file=$(mcp_config_file "$tool")
@@ -349,6 +355,52 @@ is_mcp_current() {
                 "$file" &>/dev/null || return 1
         fi
     done
+}
+
+# Print a tool's entry for an MCP server as JSON. For Codex, only command and
+# args are read; "other" marks an entry with any other setting or sub-table.
+# Usage: mcp_entry <tool> <server_name>
+mcp_entry() {
+    local tool="$1" name="$2" file
+    file=$(mcp_config_file "$tool")
+    if [[ "$tool" == codex ]]; then
+        awk -v sec="[mcp_servers.${name}]" -v sub_sec="[mcp_servers.${name}." '
+            { sub(/\r$/, "") }
+            $0 == sec { in_sec = 1; next }
+            index($0, sub_sec) == 1 { other = 1 }
+            /^\[/ { in_sec = 0 }
+            !in_sec || /^[[:space:]]*(#|$)/ { next }
+            /^(command|args)[[:space:]]*=/ {
+                key = $0; sub(/[[:space:]]*=.*/, "", key)
+                val = $0; sub(/^[^=]*=/, "", val)
+                out = out "\"" key "\":" val ","
+                next
+            }
+            { other = 1 }
+            END { print "{" out "\"other\":" (other ? "true" : "false") "}" }
+        ' "$file" | jq -c . 2>/dev/null
+    else
+        jq -c --arg n "$name" '.mcpServers[$n]' "$file"
+    fi
+}
+
+# True when a configured entry is one setup writes: the package run through npx
+# (earlier versions) or its installed script run by node, with nothing added. A
+# script outside the current MCP_HOME does not count: its path cannot prove who
+# wrote the entry, so replacing it needs a yes. Call after parse_mcp_server.
+# Usage: is_mcp_setup_entry <tool>
+is_mcp_setup_entry() {
+    local pkg="${_mcp_args[0]%@*}"
+    mcp_entry "$1" "$_mcp_name" \
+        | jq -e --arg pkg "$pkg" --arg dir "$(mcp_package_dir "$pkg@")" '
+            (keys - ["type", "command", "args", "env", "other"] == [])
+            and ((.env // {}) == {}) and (.other != true)
+            and ([.command] + .args
+                | if .[0] == "cmd" and .[2] == "npx" then .[2:] else . end
+                | length == 2
+                    and ((.[0] == "npx" and (.[1] | startswith($pkg + "@")))
+                        or (.[0] == "node" and (.[1]
+                            | startswith($dir) and contains("/node_modules/" + $pkg + "/")))))' &>/dev/null
 }
 
 # Add an MCP server using the tool's CLI.
@@ -485,27 +537,49 @@ configure_mcp() {
         return
     fi
 
-    local missing_mcp=()
+    local missing_mcp=() custom_mcp=() approved_mcp=()
     for server_def in "${MCP_SERVERS[@]}"; do
         parse_mcp_server "$server_def"
         mcp_current_args
         is_mcp_current "$tool" "$_mcp_name" "${_mcp_current_args[@]}" && continue
-        missing_mcp+=("$server_def")
+        if is_mcp_configured "$tool" "$_mcp_name" && ! is_mcp_setup_entry "$tool"; then
+            custom_mcp+=("$server_def")
+        else
+            missing_mcp+=("$server_def")
+        fi
     done
 
-    if [[ ${#missing_mcp[@]} -eq 0 ]]; then
+    if [[ ${#missing_mcp[@]} -eq 0 && ${#custom_mcp[@]} -eq 0 ]]; then
         echo -e "  ${DIM}MCP servers already configured${NC}"
     else
-        echo ""
-        echo "  MCP servers to add or update (user scope, available in all projects;"
-        echo "  newest release at least ${NPM_MIN_AGE_DAYS} days old):"
-        echo ""
-        display_mcp_list "${missing_mcp[@]}"
-        echo ""
+        if [[ ${#missing_mcp[@]} -gt 0 ]]; then
+            echo ""
+            echo "  MCP servers to add or update (user scope, available in all projects;"
+            echo "  newest release at least ${NPM_MIN_AGE_DAYS} days old):"
+            echo ""
+            display_mcp_list "${missing_mcp[@]}"
+            echo ""
+            if prompt_yes_no "  Add/update MCP server configuration?"; then
+                approved_mcp=("${missing_mcp[@]}")
+            fi
+        fi
 
-        # Opt-in: each server is a process in every agent session, used or not.
-        if prompt_yes_no "  Add/update MCP server configuration?" n; then
-            for server_def in "${missing_mcp[@]}"; do
+        if [[ ${#custom_mcp[@]} -gt 0 ]]; then
+            for server_def in "${custom_mcp[@]}"; do
+                parse_mcp_server "$server_def"
+                echo ""
+                # Not printed: its URL, args or env may hold a credential.
+                echo "  The $_mcp_name entry in $(mcp_config_file "$tool")"
+                echo "  is not one this setup recognizes as its own (custom settings, or installed"
+                echo "  under another MCP_HOME). Replacing it drops any settings of yours in it."
+                if prompt_yes_no "  Replace it with setup's own entry (${_mcp_args[*]})?" n; then
+                    approved_mcp+=("$server_def")
+                fi
+            done
+        fi
+
+        if [[ ${#approved_mcp[@]} -gt 0 ]]; then
+            for server_def in "${approved_mcp[@]}"; do
                 parse_mcp_server "$server_def"
                 # The CLIs refuse to add over an existing entry; the JSON
                 # writers overwrite it.
@@ -564,7 +638,7 @@ configure_mcp() {
 #
 # Usage:
 #   install_commands <display_name> <src_dir> <dest_dir> \
-#                    <mode> <marker> <prefix> <desc_fn>
+#                    <mode> <marker> <prefix>
 #
 # mode:   "file:<ext>" for single-file commands (e.g. "file:md", "file:toml")
 #         "skill"      for directory-based Codex skills
@@ -577,7 +651,6 @@ install_commands() {
     local mode="$4"
     local marker="$5"
     local prefix="$6"
-    local desc_fn="$7"
 
     if [[ ! -d "$src_dir" ]]; then
         print_warning "No commands found in $src_dir/"
@@ -627,7 +700,11 @@ install_commands() {
         fi
 
         local desc
-        desc=$("$desc_fn" "$src_file")
+        if [[ "$mode" == skill ]]; then
+            desc=$(get_skill_description "$src_file")
+        else
+            desc=$(get_md_description "$src_file")
+        fi
         local label="${prefix}${cmd_name}"
 
         # Already installed with our marker?
@@ -981,6 +1058,7 @@ configure_claude_settings() {
 
     local missing_perms=()
     while IFS= read -r perm; do
+        perm=${perm%$'\r'}   # jq on Windows ends lines with CRLF
         [[ -n "$perm" ]] && missing_perms+=("$perm")
     done < <(echo "$settings" | jq -r --argjson perms "$perms_json" \
         '(.permissions.allow // []) as $e | $perms[] | select(. as $p |
@@ -1719,6 +1797,11 @@ configure_review_gate_hook() {
 
 # ---- argument parsing ----------------------------------------------------
 
+# Bash reads a script as it runs, so a `git pull` or an edit during a prompt
+# would make it resume at the wrong place. The braces make bash read the rest
+# up front, and the closing exit stops it reading the file again.
+{
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -f|--force) FORCE=true; shift ;;
@@ -1916,7 +1999,7 @@ for tool in "${selected_tools[@]}"; do
             if ! install_claude_plugin; then
                 install_commands "Claude Code" \
                     ".claude/commands" "$HOME/.claude/commands" \
-                    "file:md" "$MD_MARKER" "/" "get_md_description"
+                    "file:md" "$MD_MARKER" "/"
             fi
             configure_claude_settings
             configure_mcp "claude" "Claude Code" "claude"
@@ -1924,14 +2007,14 @@ for tool in "${selected_tools[@]}"; do
         codex)
             install_commands "Codex CLI" \
                 ".codex/skills" "$HOME/.codex/skills" \
-                "skill" "$MD_MARKER" "\$" "get_skill_description"
+                "skill" "$MD_MARKER" "\$"
             configure_codex_settings
             configure_mcp "codex" "Codex CLI" "codex"
             ;;
         copilot)
             install_commands "Copilot CLI" \
                 ".copilot/skills" "$HOME/.copilot/skills" \
-                "skill" "$MD_MARKER" "/" "get_skill_description"
+                "skill" "$MD_MARKER" "/"
             configure_mcp "copilot" "Copilot CLI" "copilot"
             ;;
         antigravity)
@@ -1949,7 +2032,7 @@ for tool in "${selected_tools[@]}"; do
             # (default ~/.kimi-code/skills) and invokes them as /skill:<name>.
             install_commands "Kimi Code CLI" \
                 ".kimi-code/skills" "$(kimi_home)/skills" \
-                "skill" "$MD_MARKER" "/skill:" "get_skill_description"
+                "skill" "$MD_MARKER" "/skill:"
             configure_mcp "kimi" "Kimi Code CLI" "kimi"
             ;;
     esac
@@ -2154,3 +2237,6 @@ if gh extension list 2>/dev/null | grep -qF 'github/gh-stack'; then
     echo -e "  Stacked PRs: run ${BOLD}gh stack init${NC} in a repo, then ${BOLD}gh stack add${NC} / ${BOLD}submit${NC}"
 fi
 echo ""
+
+exit 0
+}

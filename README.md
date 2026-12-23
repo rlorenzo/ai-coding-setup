@@ -470,9 +470,9 @@ The setup script can configure [Model Context Protocol (MCP)](https://modelconte
 
 `setup` installs the newest release that has been on npm for at least 7 days, never `@latest`. A server runs at every agent start with its tools pre-approved, and a malicious or broken release is usually reported and pulled within days. Re-running `setup` offers to move a server configured at an older release up to the current one. Set `NPM_MIN_AGE_DAYS` to change the gate (`NPM_MIN_AGE_DAYS=14 ./setup`); `0` turns it off.
 
-The step is opt-in: the prompt defaults to No, because every configured server starts as a process in every agent session whether you use it or not. Answer `y` to add or update them.
+The prompt defaults to Yes. Every configured server starts as a process in every agent session whether you use it or not, so answer `n` if you do not want them. An entry `setup` does not recognize as its own (custom settings, or installed under another `MCP_HOME`) gets a separate prompt, which defaults to No.
 
-An npm-based server is installed once into its own folder, `~/.ai-coding-setup/mcp/<package>@<version>` (override with `MCP_HOME`), and launched as `node <its script>`. Earlier versions of `setup` launched it through `npx`, which keeps an idle npx process (about 75 MB) alive beside the real server in every session; re-running `setup` and answering `y` moves an npx entry over. A release folder is deleted once no tool's MCP config launches it.
+An npm-based server is installed once into its own folder, `~/.ai-coding-setup/mcp/<package>@<version>` (override with `MCP_HOME`), and launched as `node <its script>`. Earlier versions of `setup` launched it through `npx`, which keeps an idle npx process (about 75 MB) alive beside the real server in every session; re-running `setup` and accepting this step moves an npx entry over. A release folder is deleted once no tool's MCP config launches it.
 
 MCP servers are added via each tool's `mcp add` CLI command at user scope. Tools without one (Copilot, Antigravity, Kimi Code) get their JSON config file edited directly; for Kimi that is `~/.kimi-code/mcp.json`, whose only built-in editor is the interactive `/mcp-config` TUI command.
 

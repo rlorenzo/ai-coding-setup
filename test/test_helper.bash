@@ -37,6 +37,8 @@ setup() {
     export REAL_HOME="$HOME"
     export HOME="$TEST_TMPDIR/home"
     mkdir -p "$HOME"
+    # Overrides the HOME-based default, so tests would install outside it.
+    unset MCP_HOME
 }
 
 teardown() {
