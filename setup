@@ -79,6 +79,9 @@ MCP_SERVERS=(
 # launched as `node <its bin script>`. Run through npx, every agent session keeps
 # an idle npx process (~75 MB) alive next to the real server.
 MCP_HOME="${MCP_HOME:-$HOME/.ai-coding-setup/mcp}"
+# One spelling per folder: prune_mcp_releases compares paths as text, so "dir/."
+# would hide a release that a config launches from "dir".
+if [[ -d "$MCP_HOME" ]]; then MCP_HOME=$(cd -- "$MCP_HOME" >/dev/null && pwd); fi
 
 # Installed at the newest release past the age gate, for the same reason: its
 # installer writes hooks into ~/.codex.
