@@ -260,8 +260,9 @@ prune_mcp_releases() {
     local nm dir tool file in_use
     for nm in "$MCP_HOME"/*/node_modules "$MCP_HOME"/@*/*/node_modules; do
         [[ -d "$nm" ]] || continue
-        dir=$(mcp_package_dir "${nm#"$MCP_HOME"/}")
-        dir="${dir%/node_modules}/"
+        # Match on the release, not the full path: a config may spell the store
+        # another way ("mcp//", "mcp/.", a symlink), and a wrong miss deletes it.
+        dir="/${nm#"$MCP_HOME"/}/"
         in_use=false
         for tool in claude codex copilot antigravity kimi; do
             file=$(mcp_config_file "$tool")

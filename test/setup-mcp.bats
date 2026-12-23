@@ -322,6 +322,20 @@ antigravity_allow() {
         "$(jq -nc --arg s "$(playwright_script 0.0.82)" '[$s]')"
 }
 
+@test "prune_mcp_releases: keeps a release launched through another spelling of the store" {
+    local store="$HOME/.ai-coding-setup/mcp" spelling
+    mkdir -p "$HOME/$ANTIGRAVITY_DIR"
+    for spelling in "$store/" "$store/." "/some/link/to/mcp"; do
+        mkdir -p "$store/@playwright/mcp@0.0.82/node_modules" "$store/@playwright/mcp@0.0.8/node_modules"
+        echo "{\"mcpServers\":{\"playwright\":{\"command\":\"node\",\"args\":[\"$spelling/@playwright/mcp@0.0.82/node_modules/@playwright/mcp/cli.js\"]}}}" \
+            > "$HOME/$ANTIGRAVITY_DIR/mcp_config.json"
+        with_defs 'prune_mcp_releases'
+        assert_success
+        assert [ -d "$store/@playwright/mcp@0.0.82" ]
+        assert [ ! -e "$store/@playwright/mcp@0.0.8" ]
+    done
+}
+
 @test "is_mcp_setup_entry: tells setup's JSON entries from the user's" {
     mkdir -p "$HOME/$ANTIGRAVITY_DIR"
     local entry want script
