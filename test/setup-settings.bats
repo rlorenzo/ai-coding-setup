@@ -317,6 +317,21 @@ run_remove_gate() {
     assert_success
 }
 
+# With no system command missing, the summary's last group is empty, which used
+# to end setup under set -e. On Windows, jq's CRLF put every command in "File".
+@test "permissions: a single missing non-system command is added cleanly" {
+    setup_defs
+    local perms
+    perms=$(bash -c "source '$DEFS'; printf '%s\n' \"\${CLAUDE_READONLY_PERMS[@]}\"" \
+        | grep -vF 'Bash(git status *)' | jq -R . | jq -s '{permissions: {allow: .}}')
+    seed_settings "$perms"
+    run_configure y
+    assert_success
+    assert_output --partial "Git (1):"
+    run jq -e '.permissions.allow | index("Bash(git status *)")' "$HOME/.claude/settings.json"
+    assert_success
+}
+
 # ---- review-gate mod vs Code Mode -----------------------------------------
 
 # Run install_review_gate_mod with a stub `claude` logging to $CLAUDE_LOG and
@@ -378,4 +393,20 @@ STUB
     run cat "$CLAUDE_LOG"
     assert_line "plugin uninstall explore-agent"
     assert_line "plugin uninstall explore-model"
+}
+
+# ---- editing setup while it runs --------------------------------------------
+
+@test "setup keeps running when its file changes mid-run" {
+    mkdir -p "$TEST_TMPDIR/bin" "$TEST_TMPDIR/.claude/commands"
+    cp "$SETUP_SCRIPT" "$TEST_TMPDIR/setup"
+    # setup calls gh early on; this one empties the running script.
+    printf '#!/bin/sh\n: > "%s"\necho "gh version 99.0.0"\n' "$TEST_TMPDIR/setup" > "$TEST_TMPDIR/bin/gh"
+    printf '#!/bin/sh\nexit 1\n' | tee "$TEST_TMPDIR/bin/winget" "$TEST_TMPDIR/bin/brew" > "$TEST_TMPDIR/bin/claude"
+    chmod +x "$TEST_TMPDIR"/bin/*
+    cd "$TEST_TMPDIR"
+    run env PATH="$TEST_TMPDIR/bin:$PATH" bash ./setup <<< "none"
+    assert_success
+    assert_output --partial "No tools selected"
+    assert [ ! -s "$TEST_TMPDIR/setup" ]
 }

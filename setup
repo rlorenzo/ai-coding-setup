@@ -185,6 +185,7 @@ display_permission_summary() {
     [[ ${#file_cmds[@]} -gt 0 ]] && echo -e "    ${BOLD}File (${#file_cmds[@]}):${NC} ${file_cmds[*]}"
     [[ ${#text_cmds[@]} -gt 0 ]] && echo -e "    ${BOLD}Text (${#text_cmds[@]}):${NC} ${text_cmds[*]}"
     [[ ${#sys_cmds[@]} -gt 0 ]]  && echo -e "    ${BOLD}System (${#sys_cmds[@]}):${NC} ${sys_cmds[*]}"
+    return 0   # an empty last group must not end setup under set -e
 }
 
 # Print the newest stable release of an npm package published at least
@@ -981,6 +982,7 @@ configure_claude_settings() {
 
     local missing_perms=()
     while IFS= read -r perm; do
+        perm=${perm%$'\r'}   # jq on Windows ends lines with CRLF
         [[ -n "$perm" ]] && missing_perms+=("$perm")
     done < <(echo "$settings" | jq -r --argjson perms "$perms_json" \
         '(.permissions.allow // []) as $e | $perms[] | select(. as $p |
@@ -1719,6 +1721,11 @@ configure_review_gate_hook() {
 
 # ---- argument parsing ----------------------------------------------------
 
+# Bash reads a script as it runs, so a `git pull` or an edit during a prompt
+# would make it resume at the wrong place. The braces make bash read the rest
+# up front, and the closing exit stops it reading the file again.
+{
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -f|--force) FORCE=true; shift ;;
@@ -2154,3 +2161,6 @@ if gh extension list 2>/dev/null | grep -qF 'github/gh-stack'; then
     echo -e "  Stacked PRs: run ${BOLD}gh stack init${NC} in a repo, then ${BOLD}gh stack add${NC} / ${BOLD}submit${NC}"
 fi
 echo ""
+
+exit 0
+}
