@@ -292,6 +292,71 @@ antigravity_allow() {
         "$(jq -nc --arg s "$(playwright_script 0.0.82)" '["node", [$s]]')"
 }
 
+@test "configure_mcp: closed input adds nothing" {
+    stub_tools
+    seed_antigravity_mcp
+    setup_defs
+    run bash -c "source '$DEFS'; npm_aged_version() { echo 0.0.82; }
+        configure_mcp antigravity Antigravity antigravity" < /dev/null
+    assert_success
+    assert_output --partial 'Skipped Antigravity MCP servers'
+    assert [ ! -e "$HOME/.ai-coding-setup" ]
+}
+
+@test "configure_mcp: a custom entry is shown, and Enter keeps it" {
+    stub_tools
+    mkdir -p "$HOME/$ANTIGRAVITY_DIR"
+    local config="$HOME/$ANTIGRAVITY_DIR/mcp_config.json"
+    echo '{"mcpServers":{"playwright":{"command":"npx","args":["@playwright/mcp@0.0.80","--browser=firefox"]}}}' > "$config"
+    cp "$config" "$TEST_TMPDIR/before.json"
+    setup_defs
+    run bash -c "source '$DEFS'; npm_aged_version() { echo 0.0.82; }
+        configure_mcp antigravity Antigravity antigravity" <<< $'\n\n'
+    assert_success
+    assert_output --partial 'npx @playwright/mcp@0.0.80 --browser=firefox'
+    run diff "$config" "$TEST_TMPDIR/before.json"
+    assert_success
+    run_configure_antigravity y
+    assert_equal "$(jq -c '.mcpServers.playwright.args' "$config")" \
+        "$(jq -nc --arg s "$(playwright_script 0.0.82)" '[$s]')"
+}
+
+@test "is_mcp_setup_entry: tells setup's JSON entries from the user's" {
+    mkdir -p "$HOME/$ANTIGRAVITY_DIR"
+    local entry want script
+    script=$(playwright_script 0.0.80)
+    while IFS='|' read -r want entry; do
+        echo "{\"mcpServers\":{\"playwright\":$entry}}" > "$HOME/$ANTIGRAVITY_DIR/mcp_config.json"
+        with_defs "parse_mcp_server \"\${MCP_SERVERS[0]}\"; is_mcp_setup_entry antigravity && echo setup || echo user"
+        assert_output "$want"
+    done <<EOF
+setup|{"command":"npx","args":["@playwright/mcp@latest"]}
+setup|{"command":"cmd","args":["/c","npx","@playwright/mcp@0.0.80"]}
+setup|{"type":"stdio","command":"node","args":["$script"],"env":{}}
+user|{"command":"node","args":["$script","--headless"]}
+user|{"command":"node","args":["/opt/my-mcp/cli.js"]}
+user|{"command":"npx","args":["@playwright/mcp@0.0.80"],"env":{"A":"b"}}
+user|{"command":"my-server"}
+user|{"url":"http://localhost:8931/mcp"}
+EOF
+}
+
+@test "is_mcp_setup_entry: tells setup's Codex entries from the user's" {
+    mkdir -p "$HOME/.codex"
+    local extra want
+    while IFS='|' read -r want extra; do
+        printf '[mcp_servers.playwright]\ncommand = "npx"\nargs = ["@playwright/mcp@0.0.80"]\n%b\n[mcp_servers.other]\ncwd = "x"\n' \
+            "$extra" > "$HOME/.codex/config.toml"
+        with_defs "parse_mcp_server \"\${MCP_SERVERS[0]}\"; is_mcp_setup_entry codex && echo setup || echo user"
+        assert_output "$want"
+    done <<'EOF'
+setup|
+setup|# a comment
+user|startup_timeout_sec = 30
+user|\n[mcp_servers.playwright.env]\nA = "b"
+EOF
+}
+
 @test "configure_mcp: with no release past the gate, nothing is configured" {
     stub_tools
     seed_antigravity_mcp
