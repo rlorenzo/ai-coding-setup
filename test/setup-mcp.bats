@@ -280,7 +280,7 @@ antigravity_allow() {
     assert_output --partial 'MCP servers to add or update'
 }
 
-@test "configure_mcp: adding servers is opt-in, Enter declines" {
+@test "configure_mcp: Enter accepts adding servers" {
     stub_tools
     seed_antigravity_mcp
     setup_defs
@@ -288,9 +288,8 @@ antigravity_allow() {
     run bash -c "source '$DEFS'; npm_aged_version() { echo 0.0.82; }
         configure_mcp antigravity Antigravity antigravity" <<< $'\n\n'
     assert_success
-    assert_output --partial 'Skipped Antigravity MCP servers'
-    assert_equal "$(jq -c '.mcpServers.playwright.args' "$HOME/$ANTIGRAVITY_DIR/mcp_config.json")" \
-        '["@playwright/mcp@0.0.82"]'
+    assert_equal "$(jq -c '.mcpServers.playwright | [.command, .args]' "$HOME/$ANTIGRAVITY_DIR/mcp_config.json")" \
+        "$(jq -nc --arg s "$(playwright_script 0.0.82)" '["node", [$s]]')"
 }
 
 @test "configure_mcp: with no release past the gate, nothing is configured" {

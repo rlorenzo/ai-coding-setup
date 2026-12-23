@@ -504,8 +504,7 @@ configure_mcp() {
         display_mcp_list "${missing_mcp[@]}"
         echo ""
 
-        # Opt-in: each server is a process in every agent session, used or not.
-        if prompt_yes_no "  Add/update MCP server configuration?" n; then
+        if prompt_yes_no "  Add/update MCP server configuration?"; then
             for server_def in "${missing_mcp[@]}"; do
                 parse_mcp_server "$server_def"
                 # The CLIs refuse to add over an existing entry; the JSON
