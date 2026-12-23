@@ -79,6 +79,8 @@ MCP_SERVERS=(
 # launched as `node <its bin script>`. Run through npx, every agent session keeps
 # an idle npx process (~75 MB) alive next to the real server.
 MCP_HOME="${MCP_HOME:-$HOME/.ai-coding-setup/mcp}"
+# Agents launch the script from any folder, so the path must be absolute.
+[[ "$MCP_HOME" == /* || "$MCP_HOME" == [A-Za-z]:* ]] || MCP_HOME="$PWD/$MCP_HOME"
 
 # Installed at the newest release past the age gate, for the same reason: its
 # installer writes hooks into ~/.codex.
@@ -262,7 +264,8 @@ prune_mcp_releases() {
         [[ -d "$nm" ]] || continue
         # Match on the release, not the full path: a config may spell the store
         # another way ("mcp//", "mcp/.", a symlink), and a wrong miss deletes it.
-        dir="/${nm#"$MCP_HOME"/}/"
+        dir="${nm%/node_modules}"
+        dir="/${dir#"$MCP_HOME"/}/"
         in_use=false
         for tool in claude codex copilot antigravity kimi; do
             file=$(mcp_config_file "$tool")

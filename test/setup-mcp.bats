@@ -323,17 +323,31 @@ antigravity_allow() {
 }
 
 @test "prune_mcp_releases: keeps a release launched through another spelling of the store" {
-    local store="$HOME/.ai-coding-setup/mcp" spelling
+    local store="$HOME/.ai-coding-setup/mcp" release="@playwright/mcp@0.0.82" spelling
     mkdir -p "$HOME/$ANTIGRAVITY_DIR"
-    for spelling in "$store/" "$store/." "/some/link/to/mcp"; do
+    for spelling in "$store//$release/" "$store/./$release/" "/some/link/to/mcp/$release/" "$store/$release//" "$store/$release/./"; do
         mkdir -p "$store/@playwright/mcp@0.0.82/node_modules" "$store/@playwright/mcp@0.0.8/node_modules"
-        echo "{\"mcpServers\":{\"playwright\":{\"command\":\"node\",\"args\":[\"$spelling/@playwright/mcp@0.0.82/node_modules/@playwright/mcp/cli.js\"]}}}" \
+        echo "{\"mcpServers\":{\"playwright\":{\"command\":\"node\",\"args\":[\"${spelling}node_modules/@playwright/mcp/cli.js\"]}}}" \
             > "$HOME/$ANTIGRAVITY_DIR/mcp_config.json"
         with_defs 'prune_mcp_releases'
         assert_success
         assert [ -d "$store/@playwright/mcp@0.0.82" ]
         assert [ ! -e "$store/@playwright/mcp@0.0.8" ]
     done
+}
+
+@test "MCP_HOME: a relative path is made absolute, an absolute one is kept" {
+    cd "$TEST_TMPDIR"
+    local value want
+    while IFS='|' read -r value want; do
+        export MCP_HOME="$value"
+        with_defs "echo \"\$MCP_HOME\""
+        assert_output "$want"
+    done <<EOF
+store|$PWD/store
+/abs/store|/abs/store
+C:/store|C:/store
+EOF
 }
 
 @test "is_mcp_setup_entry: tells setup's JSON entries from the user's" {
