@@ -303,17 +303,18 @@ antigravity_allow() {
     assert [ ! -e "$HOME/.ai-coding-setup" ]
 }
 
-@test "configure_mcp: a custom entry is shown, and Enter keeps it" {
+@test "configure_mcp: Enter keeps a custom entry, and its args are not printed" {
     stub_tools
     mkdir -p "$HOME/$ANTIGRAVITY_DIR"
     local config="$HOME/$ANTIGRAVITY_DIR/mcp_config.json"
-    echo '{"mcpServers":{"playwright":{"command":"npx","args":["@playwright/mcp@0.0.80","--browser=firefox"]}}}' > "$config"
+    echo '{"mcpServers":{"playwright":{"command":"npx","args":["@playwright/mcp@0.0.80","--token=s3cret"]}}}' > "$config"
     cp "$config" "$TEST_TMPDIR/before.json"
     setup_defs
     run bash -c "source '$DEFS'; npm_aged_version() { echo 0.0.82; }
         configure_mcp antigravity Antigravity antigravity" <<< $'\n\n'
     assert_success
-    assert_output --partial 'npx @playwright/mcp@0.0.80 --browser=firefox'
+    assert_output --partial 'has settings that setup did not write'
+    refute_output --partial 's3cret'
     run diff "$config" "$TEST_TMPDIR/before.json"
     assert_success
     run_configure_antigravity y
@@ -333,6 +334,7 @@ antigravity_allow() {
 setup|{"command":"npx","args":["@playwright/mcp@latest"]}
 setup|{"command":"cmd","args":["/c","npx","@playwright/mcp@0.0.80"]}
 setup|{"type":"stdio","command":"node","args":["$script"],"env":{}}
+setup|{"command":"node","args":["/old/store/@playwright/mcp@0.0.80/node_modules/@playwright/mcp/cli.js"]}
 user|{"command":"node","args":["$script","--headless"]}
 user|{"command":"node","args":["/opt/my-mcp/cli.js"]}
 user|{"command":"npx","args":["@playwright/mcp@0.0.80"],"env":{"A":"b"}}

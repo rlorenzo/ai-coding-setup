@@ -381,20 +381,21 @@ mcp_entry() {
 }
 
 # True when a configured entry is one setup writes: the package run through npx
-# (earlier versions) or its installed script run by node, with nothing added.
-# Anything else is the user's own. Call after parse_mcp_server.
+# (earlier versions) or its installed script run by node, from any MCP_HOME, with
+# nothing added. Call after parse_mcp_server.
 # Usage: is_mcp_setup_entry <tool>
 is_mcp_setup_entry() {
-    local pkg="${_mcp_args[0]%@*}@"
+    local pkg="${_mcp_args[0]%@*}"
     mcp_entry "$1" "$_mcp_name" \
-        | jq -e --arg pkg "$pkg" --arg dir "$(mcp_package_dir "$pkg")" '
+        | jq -e --arg pkg "$pkg" '
             (keys - ["type", "command", "args", "env", "other"] == [])
             and ((.env // {}) == {}) and (.other != true)
             and ([.command] + .args
                 | if .[0] == "cmd" and .[2] == "npx" then .[2:] else . end
                 | length == 2
-                    and ((.[0] == "npx" and (.[1] | startswith($pkg)))
-                        or (.[0] == "node" and (.[1] | startswith($dir)))))' &>/dev/null
+                    and ((.[0] == "npx" and (.[1] | startswith($pkg + "@")))
+                        or (.[0] == "node" and (.[1]
+                            | contains("/" + $pkg + "@") and contains("/node_modules/" + $pkg + "/")))))' &>/dev/null
 }
 
 # Add an MCP server using the tool's CLI.
@@ -562,11 +563,10 @@ configure_mcp() {
             for server_def in "${custom_mcp[@]}"; do
                 parse_mcp_server "$server_def"
                 echo ""
-                echo "  Your own $_mcp_name entry in $(mcp_config_file "$tool"):"
-                echo "    $(mcp_entry "$tool" "$_mcp_name" \
-                    | jq -r '[.command // .url // empty] + (.args // []) | join(" ")' 2>/dev/null)"
-                echo "  Replacing it drops these and any other settings in the entry."
-                if prompt_yes_no "  Replace it with ${_mcp_command} ${_mcp_args[*]}?" n; then
+                # Not printed: its URL, args or env may hold a credential.
+                echo "  The $_mcp_name entry in $(mcp_config_file "$tool")"
+                echo "  has settings that setup did not write. Replacing it drops them."
+                if prompt_yes_no "  Replace it with setup's own entry (${_mcp_args[*]})?" n; then
                     approved_mcp+=("$server_def")
                 fi
             done
