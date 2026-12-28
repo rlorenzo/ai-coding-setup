@@ -144,6 +144,9 @@ attribution() {
     assert_success
     assert_output "[Opus] ctx 12%"
     assert_equal "$(jq -c '.five_hour.used_percentage' "$HOME/.claude/rate_limits.json")" "23.5"
+    # No staging file either: another session could publish it empty.
+    run find "$HOME/.claude" -name 'rate_limits.json.*'
+    assert_output ""
 }
 
 @test "statusline: a custom statusLine is never overwritten, hint printed" {
