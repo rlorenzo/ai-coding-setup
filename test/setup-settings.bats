@@ -134,6 +134,18 @@ attribution() {
     assert_equal "$(jq -c '.five_hour.used_percentage' "$HOME/.claude/rate_limits.json")" "23.5"
 }
 
+@test "statusline: a payload without rate_limits keeps the last quota" {
+    seed_settings '{}'
+    run_configure y
+    assert_success
+    local cmd; cmd=$(jq -r '.statusLine.command' "$HOME/.claude/settings.json")
+    echo '{"five_hour":{"used_percentage":23.5}}' > "$HOME/.claude/rate_limits.json"
+    run sh -c "$cmd" <<< '{"model":{"display_name":"Opus"},"context_window":{"used_percentage":12.6}}'
+    assert_success
+    assert_output "[Opus] ctx 12%"
+    assert_equal "$(jq -c '.five_hour.used_percentage' "$HOME/.claude/rate_limits.json")" "23.5"
+}
+
 @test "statusline: a custom statusLine is never overwritten, hint printed" {
     seed_settings '{"statusLine":{"type":"command","command":"echo mine"}}'
     run_configure y
