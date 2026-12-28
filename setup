@@ -955,6 +955,14 @@ install_claude_plugin() {
 # shellcheck disable=SC2016
 CLAUDE_STATUSLINE_CMD='input=$(cat); q=$(printf "%s" "$input" | jq -ce ".rate_limits // empty") && printf "%s\n" "$q" > "$HOME/.claude/rate_limits.json.$$" && mv "$HOME/.claude/rate_limits.json.$$" "$HOME/.claude/rate_limits.json"; printf "%s" "$input" | jq -r '"'"'"[\(.model.display_name)] ctx \(.context_window.used_percentage // 0 | floor)%" + (if .rate_limits then " · 5h \(.rate_limits.five_hour.used_percentage // 0 | floor)% · 7d \(.rate_limits.seven_day.used_percentage // 0 | floor)%" else "" end)'"'"''
 
+# Commands this script wrote in earlier releases, one per line, which could wipe
+# the saved quota. A config still on exactly one of these is offered the current
+# command; any other status line is the user's own and is left alone.
+read -r -d '' CLAUDE_PREVIOUS_STATUSLINE_CMDS <<'EOF' || true
+input=$(cat); printf "%s" "$input" | jq -c ".rate_limits // {}" > "$HOME/.claude/rate_limits.json"; printf "%s" "$input" | jq -r '"[\(.model.display_name)] ctx \(.context_window.used_percentage // 0 | floor)%" + (if .rate_limits then " · 5h \(.rate_limits.five_hour.used_percentage // 0 | floor)% · 7d \(.rate_limits.seven_day.used_percentage // 0 | floor)%" else "" end)'
+input=$(cat); printf "%s" "$input" | jq -c ".rate_limits // {}" > "$HOME/.claude/rate_limits.json.tmp" && mv "$HOME/.claude/rate_limits.json.tmp" "$HOME/.claude/rate_limits.json"; printf "%s" "$input" | jq -r '"[\(.model.display_name)] ctx \(.context_window.used_percentage // 0 | floor)%" + (if .rate_limits then " · 5h \(.rate_limits.five_hour.used_percentage // 0 | floor)% · 7d \(.rate_limits.seven_day.used_percentage // 0 | floor)%" else "" end)'
+EOF
+
 # Effort pins this script wrote to `modelSettings` in earlier releases, keyed
 # by alias. It no longer pins effort: Claude Code tunes the default per model
 # (Opus 5.5 starts at medium, most others at high), and an alias pin carries
@@ -1039,10 +1047,13 @@ configure_claude_settings() {
     if echo "$settings" | jq -e '.env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE == "1"' &>/dev/null; then
         feature_changes+=("codemode")
     fi
-    # Only set a status line when none exists; a custom one gets a manual hint
-    # below instead of being rewritten.
+    # Only set a status line when none exists or an earlier setup wrote it; a
+    # custom one gets a manual hint below instead of being rewritten.
     if ! echo "$settings" | jq -e '.statusLine' &>/dev/null; then
         feature_changes+=("statusline")
+    elif echo "$settings" | jq -e --arg old "$CLAUDE_PREVIOUS_STATUSLINE_CMDS" \
+        '.statusLine.command as $c | any($old | split("\n")[]; . == $c)' &>/dev/null; then
+        feature_changes+=("statuslinefix")
     elif ! echo "$settings" | jq -r '.statusLine.command // ""' | grep -q 'rate_limits.json'; then
         echo ""
         print_info "You already have a custom statusLine. To let skills read your real plan quota, prepend this to its command:"
@@ -1088,6 +1099,7 @@ configure_claude_settings() {
                 noflicker)   echo -e "  • ${BOLD}CLAUDE_CODE_NO_FLICKER=1${NC}: flicker-free fullscreen rendering" ;;
                 codemode)    echo -e "  • ${BOLD}CLAUDE_CODE_EXPERIMENTAL_CODE_MODE${NC}: remove it; Code Mode turns off Remote Control for now" ;;
                 statusline)  echo -e "  • ${BOLD}statusLine${NC}: show model, context and 5h/7d plan usage; mirrors the quota to ~/.claude/rate_limits.json for skills" ;;
+                statuslinefix) echo -e "  • ${BOLD}statusLine${NC}: replace the command an earlier setup wrote, which could erase the plan quota saved for skills" ;;
                 powershell)  echo -e "  • ${BOLD}CLAUDE_CODE_USE_POWERSHELL_TOOL=1${NC}: enable native PowerShell tool" ;;
             esac
         done
@@ -1107,7 +1119,8 @@ configure_claude_settings() {
                                        | if .modelSettings == {} then del(.modelSettings) else . end') ;;
                     noflicker)   updated=$(echo "$updated" | jq '.env = ((.env // {}) + {"CLAUDE_CODE_NO_FLICKER": "1"})') ;;
                     codemode)    updated=$(echo "$updated" | jq 'del(.env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE)') ;;
-                    statusline)  updated=$(echo "$updated" | jq --arg cmd "$CLAUDE_STATUSLINE_CMD" '.statusLine = {"type": "command", "command": $cmd}') ;;
+                    statusline|statuslinefix) updated=$(echo "$updated" | jq --arg cmd "$CLAUDE_STATUSLINE_CMD" \
+                                       '.statusLine = ((.statusLine // {}) + {"type": "command", "command": $cmd})') ;;
                     powershell)  updated=$(echo "$updated" | jq '.env = ((.env // {}) + {"CLAUDE_CODE_USE_POWERSHELL_TOOL": "1"})') ;;
                 esac
             done

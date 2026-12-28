@@ -157,6 +157,47 @@ attribution() {
     assert_equal "$(jq -r '.statusLine.command' "$HOME/.claude/settings.json")" "echo mine"
 }
 
+# Print the value of the ./setup constant named $1.
+setup_const() {
+    setup_defs
+    bash -c 'source "$1"; printf "%s\n" "${!2}"' _ "$DEFS" "$1"
+}
+
+# Seed a statusLine holding command $1 plus a padding the user added.
+seed_statusline() {
+    seed_settings "$(jq -n --arg c "$1" '{statusLine: {type: "command", command: $c, padding: 2}}')"
+}
+
+@test "statusline: each command an earlier setup wrote is offered the current one" {
+    local current old count=0
+    current=$(setup_const CLAUDE_STATUSLINE_CMD)
+    while IFS= read -r old; do
+        count=$((count + 1))
+        seed_statusline "$old"
+        run_configure y
+        assert_success
+        assert_output --partial "replace the command an earlier setup wrote"
+        run jq -e --arg c "$current" '.statusLine == {type: "command", command: $c, padding: 2}' "$HOME/.claude/settings.json"
+        assert_success
+    done < <(setup_const CLAUDE_PREVIOUS_STATUSLINE_CMDS)
+    assert_equal "$count" 2
+    # The current command is not offered again.
+    run_configure y
+    assert_success
+    refute_output --partial "statusLine"
+}
+
+@test "statusline: an edited copy of an earlier command is left alone" {
+    local edited
+    edited="$(setup_const CLAUDE_PREVIOUS_STATUSLINE_CMDS | tail -n 1); echo mine"
+    seed_statusline "$edited"
+    run_configure y
+    assert_success
+    refute_output --partial "replace the command an earlier setup wrote"
+    run jq -e --arg c "$edited" '.statusLine.command == $c' "$HOME/.claude/settings.json"
+    assert_success
+}
+
 # ---- effort pins ----------------------------------------------------------
 
 @test "effortpins: nothing is written to modelSettings on a fresh config" {
